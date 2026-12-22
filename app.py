@@ -13,6 +13,7 @@ import logging
 import os
 import secrets
 import tempfile
+import threading
 import time
 import traceback
 from collections import defaultdict
@@ -379,6 +380,23 @@ _rate_limit_last_seen: dict[str, float] = {}
 _last_cleanup_mono = time.monotonic()
 RATE_LIMIT_CLEANUP_INTERVAL = 300  # seconds between sweeps
 
+# Audit entries an unauthenticated client can produce without limit: refused requests while blocked,
+# and malformed ones. log.txt rotates by size, so writing one line per request would let anyone push
+# the real history (who opened the door) out of every rotated file within seconds. Each of these is
+# written at most once per AUDIT_REPEAT_INTERVAL per client; the next line says how many were skipped.
+AUDIT_REPEAT_INTERVAL = 60  # seconds
+_THROTTLED_AUDIT_STATUSES = {
+    "SESSION_BLOCKED",
+    "IP_BLOCKED",
+    "BLOCK_ENFORCED",
+    "INVALID_FORMAT",
+    "EXCEPTION",
+    "ADMIN_SESSION_BLOCKED",
+    "ADMIN_IP_BLOCKED",
+}
+_audit_repeats: dict[tuple, list] = {}  # (status, ip) -> [monotonic time last written, skipped since]
+_audit_repeats_lock = threading.Lock()
+
 # Pushbullet configuration
 pushbullet_token = config.get("pushbullet", "api_token", fallback="").strip()
 
@@ -539,6 +557,11 @@ def _cleanup_rate_limit_state():
     for blocked in (ip_blocked_until, session_blocked_until):
         for k in [k for k, v in blocked.items() if v is not None and v < now]:
             del blocked[k]
+
+    # Forget clients whose repeated audit entries have long stopped.
+    with _audit_repeats_lock:
+        for k in [k for k, (written, _) in _audit_repeats.items() if now_mono - written > RATE_LIMIT_CLEANUP_INTERVAL]:
+            del _audit_repeats[k]
 
     # Prune the problem-report sliding window.
     report_cutoff = now - REPORT_WINDOW
@@ -770,11 +793,34 @@ def log_admin_action(details, status="ADMIN_SETTING"):
     )
 
 
+def _audit_repeats_to_report(status, ip):
+    """None if this entry repeats one written less than AUDIT_REPEAT_INTERVAL ago and must be skipped,
+    otherwise the number of entries skipped since the last one that was written."""
+    now_mono = time.monotonic()
+    with _audit_repeats_lock:
+        seen = _audit_repeats.get((status, ip))
+        if seen and now_mono - seen[0] < AUDIT_REPEAT_INTERVAL:
+            seen[1] += 1
+            return None
+        _audit_repeats[(status, ip)] = [now_mono, 0]
+        return seen[1] if seen else 0
+
+
 def log_attempt(status, details, *, user="UNKNOWN", primary_ip=None, session_id=None, now=None, extra=None):
-    """Write a single structured entry to the door-attempt audit log (log.txt)."""
+    """Write a single structured entry to the door-attempt audit log (log.txt).
+
+    Statuses in _THROTTLED_AUDIT_STATUSES are written at most once a minute per client.
+    """
+    ip = primary_ip if primary_ip is not None else request.remote_addr
+    if status in _THROTTLED_AUDIT_STATUSES:
+        skipped = _audit_repeats_to_report(status, ip)
+        if skipped is None:
+            return
+        if skipped:
+            details = f"{details} (+{skipped} more not logged)"
     entry = {
         "timestamp": (now or get_current_time()).isoformat(),
-        "ip": primary_ip if primary_ip is not None else request.remote_addr,
+        "ip": ip,
         "session": session_id[:8] if session_id else "unknown",
         "user": user,
         "status": status,
@@ -1337,17 +1383,13 @@ def admin_auth():
     now = get_current_time()
     if session_blocked_until.get(session_id) and now < session_blocked_until[session_id]:
         remaining = (session_blocked_until[session_id] - now).total_seconds()
-        attempt_logger.info(
-            json.dumps(
-                {
-                    "timestamp": now.isoformat(),
-                    "ip": primary_ip,
-                    "session": session_id[:8],
-                    "user": "ADMIN",  # role indicator, not a username
-                    "status": "ADMIN_SESSION_BLOCKED",
-                    "details": f"Admin auth blocked for {int(remaining)}s",
-                }
-            )
+        log_attempt(
+            "ADMIN_SESSION_BLOCKED",
+            f"Admin auth blocked for {int(remaining)}s",
+            user="ADMIN",  # role indicator, not a username
+            primary_ip=primary_ip,
+            session_id=session_id,
+            now=now,
         )
         return (
             jsonify(
@@ -1362,17 +1404,13 @@ def admin_auth():
     # Check if this IP is currently blocked (catches multi-session brute force)
     if ip_blocked_until.get(primary_ip) and now < ip_blocked_until[primary_ip]:
         remaining = (ip_blocked_until[primary_ip] - now).total_seconds()
-        attempt_logger.info(
-            json.dumps(
-                {
-                    "timestamp": now.isoformat(),
-                    "ip": primary_ip,
-                    "session": session_id[:8],
-                    "user": "ADMIN",
-                    "status": "ADMIN_IP_BLOCKED",
-                    "details": f"Admin auth IP-blocked for {int(remaining)}s",
-                }
-            )
+        log_attempt(
+            "ADMIN_IP_BLOCKED",
+            f"Admin auth IP-blocked for {int(remaining)}s",
+            user="ADMIN",  # role indicator, not a username
+            primary_ip=primary_ip,
+            session_id=session_id,
+            now=now,
         )
         return (
             jsonify(
