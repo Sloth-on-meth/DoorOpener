@@ -48,11 +48,12 @@ def test_only_shell_and_static_are_intercepted():
 
 def test_cache_version_bumped_to_purge_old_entries():
     # activate deletes every cache whose name != the current one, so a bump purges stale entries:
-    # v3 purged cached admin data, v4 purges the cache-first copy of the old background image
+    # v3 purged cached admin data, v4 the cache-first copy of the old background image, v6 the
+    # cache-first copies of admin.js/admin.css that broke the admin page after an update
     import re
 
     version = int(re.search(r"CACHE_VERSION = 'v(\d+)'", open(SW).read()).group(1))
-    assert version >= 4
+    assert version >= 6
 
 
 BACKGROUND_HARNESS = r"""
@@ -102,8 +103,13 @@ def test_background_is_network_first_with_a_cache_fallback(mode, body):
         assert out["puts"] == ["/static/background.jpg"]
 
 
+def _own_code():
+    static = os.path.join(os.path.dirname(SW))
+    return sorted(f for f in os.listdir(static) if f.endswith((".js", ".css")) and f != "service-worker.js")
+
+
 @pytest.mark.skipif(shutil.which("node") is None, reason="node not installed")
-@pytest.mark.parametrize("asset", ["index.js", "index.css"])
+@pytest.mark.parametrize("asset", _own_code())
 @pytest.mark.parametrize("mode, body", [("online", "FRESH"), ("offline", "OLD-CACHED")])
 def test_app_code_is_network_first_so_updates_are_never_stale(asset, mode, body):
     """After an update the page must run the new script, not a cache-first copy of the old one."""
