@@ -1,0 +1,36 @@
+# Keeps local secrets and data out of the image: the Dockerfile copies the whole directory, so without
+# this a local `docker build` would bake them into a layer. They are mounted at runtime instead.
+config.ini
+config.ini.*
+!config.ini.example
+users.json
+users.json.*
+.env
+.env.*
+logs
+*.log
+*.bak
+
+# Not needed at runtime
+.git
+.github
+.gitignore
+.pre-commit-config.yaml
+.claude
+.idea
+.vscode
+.venv
+venv
+env
+ENV
+**/__pycache__
+**/*.py[cod]
+.pytest_cache
+.ruff_cache
+.coverage
+.coverage.*
+htmlcov
+tests
+docker-compose*.yml
+Dockerfile
+.dockerignore

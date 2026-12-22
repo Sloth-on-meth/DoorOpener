@@ -29,7 +29,6 @@ sdist/
 .venv/
 
 # Docker-related files
-.dockerignore
 .docker/
 docker-compose.override.yml
 var/
