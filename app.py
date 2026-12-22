@@ -13,6 +13,7 @@ import logging
 import os
 import secrets
 import tempfile
+import threading
 import time
 import traceback
 from collections import defaultdict
@@ -360,6 +361,10 @@ BATTERY_CACHE_TTL = 30  # seconds
 # ts starts at -inf, not 0.0: time.monotonic() counts from boot, so with 0.0 a host (or CI runner)
 # up for less than BATTERY_CACHE_TTL would treat the empty initial entry as a fresh cache hit.
 _battery_cache: dict = {"level": None, "ts": float("-inf")}
+# Held while one request refreshes the cache. The app has only a few worker threads, so letting every
+# polling keypad wait on an unresponsive Home Assistant would leave none to open the door.
+_battery_fetch_lock = threading.Lock()
+BATTERY_TIMEOUT = 3  # seconds
 
 # --- Enhanced Security & Rate Limiting ---
 ip_failed_attempts = defaultdict(int)
@@ -710,7 +715,7 @@ def _fetch_battery_level():
     there is no battery sensor or the value is unavailable/invalid."""
     try:
         url = f"{ha_url}/api/states/{battery_entity}"
-        response = requests.get(url, headers=ha_headers, timeout=10, verify=(ha_ca_bundle or True))
+        response = requests.get(url, headers=ha_headers, timeout=BATTERY_TIMEOUT, verify=(ha_ca_bundle or True))
         if response.status_code == 404:
             # Entity doesn't exist — lock has no battery sensor, ignore silently
             return None
@@ -740,14 +745,18 @@ def battery():
 
     The keypad page polls this every 60s per open client; the cache collapses N
     concurrent clients into at most one upstream read per BATTERY_CACHE_TTL window.
+    While one client's request is refreshing the value, the others get the previous one
+    immediately instead of waiting on Home Assistant too.
     """
-    now_mono = time.monotonic()
-    if now_mono - _battery_cache["ts"] < BATTERY_CACHE_TTL:
-        return jsonify({"level": _battery_cache["level"]})
-    level = _fetch_battery_level()
-    _battery_cache["level"] = level
-    _battery_cache["ts"] = now_mono
-    return jsonify({"level": level})
+    if time.monotonic() - _battery_cache["ts"] >= BATTERY_CACHE_TTL and _battery_fetch_lock.acquire(blocking=False):
+        try:
+            level = _fetch_battery_level()
+            _battery_cache["level"] = level
+            # Stamped after the read, so a slow failure is also cached for the full TTL.
+            _battery_cache["ts"] = time.monotonic()
+        finally:
+            _battery_fetch_lock.release()
+    return jsonify({"level": _battery_cache["level"]})
 
 
 def log_admin_action(details, status="ADMIN_SETTING"):
