@@ -27,6 +27,19 @@ jobs:
       - name: Checkout repository
         uses: actions/checkout@v4
 
+      # The keypad compares APP_VERSION with the latest release tag, so publishing a release without
+      # bumping it shows "Update available" forever to people who are already up to date.
+      - name: Check that APP_VERSION matches the release tag
+        if: github.event_name == 'release'
+        env:
+          TAG: ${{ github.event.release.tag_name }}
+        run: |
+          version="$(sed -n 's/^APP_VERSION = "\(.*\)"$/\1/p' app.py)"
+          if [ "$version" != "${TAG#v}" ]; then
+            echo "::error file=app.py::APP_VERSION is '$version' but the release tag is '$TAG'. Bump APP_VERSION and re-create the release."
+            exit 1
+          fi
+
       - name: Log in to GitHub Container Registry
         run: echo "${{ secrets.GHCR_PAT }}" | docker login ghcr.io -u "${{ github.actor }}" --password-stdin
 
