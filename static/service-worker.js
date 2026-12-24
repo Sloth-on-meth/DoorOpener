@@ -1,5 +1,5 @@
 /* DoorOpener Service Worker */
-const CACHE_VERSION = 'v5'; // bump on every deploy to bust stale caches
+const CACHE_VERSION = 'v6'; // bump to purge everything cached by earlier versions
 const CACHE_NAME = `dooropener-cache-${CACHE_VERSION}`;
 const ASSETS = [
   '/',
@@ -63,10 +63,11 @@ self.addEventListener('fetch', (event) => {
     return;
   }
 
-  // The app's own code is network-first too. Cache-first would keep serving an old index.js against
-  // new HTML after an update until someone remembered to bump CACHE_VERSION; the cached copy is
-  // only for when the network is down.
-  if (url.pathname === '/static/index.js' || url.pathname === '/static/index.css') {
+  // All of the app's own code (keypad and admin) is network-first too. Cache-first would keep
+  // running an old script against new HTML after an update until someone remembered to bump
+  // CACHE_VERSION; the cached copy is only for when the network is down. Matched by extension, not
+  // by name, so a script added later is covered as well.
+  if (/^\/static\/.+\.(js|css)$/.test(url.pathname)) {
     const key = url.pathname;
     event.respondWith(
       fetch(req).then((res) => {
@@ -80,7 +81,7 @@ self.addEventListener('fetch', (event) => {
     return;
   }
 
-  // For static assets, use cache-first
+  // Remaining static assets (icons) are cache-first
   if (url.pathname.startsWith('/static/')) {
     event.respondWith(
       caches.match(req).then((cached) => cached || fetch(req).then((res) => {
