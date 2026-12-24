@@ -2109,6 +2109,16 @@ def admin_users_migrate(username: str):
     if new_pin is not None:
         if not is_valid_pin(new_pin):
             return jsonify({"error": "PIN must be 4-8 digits"}), 400
+        # Same duplicate check as create and update: two users with one PIN can't be told apart.
+        try:
+            taken = any(p == new_pin for u, p in user_pins.items() if u != username) or users_store.pin_exists(
+                new_pin, exclude_username=username
+            )
+        except Exception as e:
+            logger.error(f"Error checking for a duplicate PIN: {e}")
+            return jsonify({"error": "Could not check existing PINs"}), 500
+        if taken:
+            return jsonify({"error": "PIN already in use by another user"}), 409
         pin_to_use = new_pin
     else:
         pin_to_use = existing_pin

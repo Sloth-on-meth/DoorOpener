@@ -495,6 +495,23 @@ def test_migrate_rejects_an_invalid_new_pin(migrate, pin):
     assert r.status_code == 400 and not migrate.store.user_exists("alice")
 
 
+def test_migrate_rejects_a_new_pin_another_config_user_has(migrate):
+    r = migrate.client.post("/admin/users/alice/migrate", json={"pin": migrate.pins["bob"]}, headers=migrate.csrf)
+    assert r.status_code == 409 and not migrate.store.user_exists("alice") and "alice" in migrate.pins
+
+
+def test_migrate_rejects_a_new_pin_a_store_user_has_even_if_disabled(migrate):
+    migrate.store.create_user("carol", "909090", active=False)
+    r = migrate.client.post("/admin/users/alice/migrate", json={"pin": "909090"}, headers=migrate.csrf)
+    assert r.status_code == 409 and not migrate.store.user_exists("alice")
+
+
+def test_migrate_accepts_the_users_own_pin_as_the_new_pin(migrate):
+    own = migrate.pins["alice"]
+    r = migrate.client.post("/admin/users/alice/migrate", json={"pin": own}, headers=migrate.csrf)
+    assert r.status_code == 200 and migrate.store.effective_pins({})["alice"] == own
+
+
 def test_migrate_unknown_user_is_a_404(migrate):
     assert migrate.client.post("/admin/users/nobody/migrate", json={}, headers=migrate.csrf).status_code == 404
 
