@@ -25,6 +25,16 @@
             }
         }
 
+        // How long to wait after the last digit before submitting on its own. PINs are 4-8 digits and
+        // the page doesn't know how long this one is, so a short pause must not send half a PIN: that
+        // counts as a wrong attempt. 8 digits is the maximum, so nothing more can follow.
+        const AUTO_SUBMIT_MS = 2000;
+        const AUTO_SUBMIT_FULL_MS = 300;
+
+        function autoSubmitDelay(length) {
+            return length >= 8 ? AUTO_SUBMIT_FULL_MS : AUTO_SUBMIT_MS;
+        }
+
         function addDigit(digit) {
             if (isSubmitting) return;
             if (currentPin.length < 8) {
@@ -53,7 +63,7 @@
                         if (!isSubmitting && currentPin.length >= 4) {
                             openDoor();
                         }
-                    }, 700);
+                    }, autoSubmitDelay(currentPin.length));
                 }
             }
         }

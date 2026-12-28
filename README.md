@@ -1,6 +1,6 @@
 [![CI](https://github.com/Sloth-on-meth/DoorOpener/actions/workflows/ci.yml/badge.svg?branch=main)](https://github.com/Sloth-on-meth/DoorOpener/actions/workflows/ci.yml)
 [![Docker Build](https://github.com/Sloth-on-meth/DoorOpener/actions/workflows/docker-build.yml/badge.svg?branch=main)](https://github.com/Sloth-on-meth/DoorOpener/actions/workflows/docker-build.yml)
-![Version 1.14](https://img.shields.io/badge/version-1.15.0-blue?style=flat-square)
+![Version 1.15.1](https://img.shields.io/badge/version-1.15.1-blue?style=flat-square)
 [![ko-fi](https://ko-fi.com/img/githubbutton_sm.svg)](https://ko-fi.com/Q5Q81T7CVO)
 
 <details>
@@ -22,7 +22,7 @@ A web-based keypad for controlling smart door locks via Home Assistant. PIN-prot
 
 ## Features
 
-- Visual 3×4 keypad with auto-submit on valid PIN length
+- Visual 3×4 keypad that submits on its own 2 seconds after the last digit (or press ✓)
 - Per-user PINs (4–8 digits), stored in a JSON user store
 - Random PIN generator in the add-user form; it never reuses an existing PIN (including disabled users') or an obvious one like 1111 or 1234
 - Admin dashboard — user management, audit logs, leaderboard, 24-hour activity chart
@@ -33,7 +33,7 @@ A web-based keypad for controlling smart door locks via Home Assistant. PIN-prot
 - Terminal-style "ACCESS GRANTED" animation on successful open
 - Audio feedback (success chimes, failure sounds) and haptic on mobile
 - Real-time battery monitoring for Zigbee devices (polls every 60 s)
-- Multi-layer rate limiting: per-IP, per-session, and global; applies to both PIN and admin auth endpoints
+- Multi-layer rate limiting: per-IP (per /64 network for IPv6), per-session, and global; applies to both PIN and admin auth endpoints
 - Brute-force lockout with visual countdown on the keypad
 - Security headers: CSP with per-request nonces, CSRF protection on all admin mutations, clickjacking prevention
 - Dashboard HTML is only rendered server-side when the admin session is authenticated
@@ -58,7 +58,7 @@ services:
     ports:
       - "${DOOROPENER_BIND:-127.0.0.1}:${DOOROPENER_PORT:-6532}:${DOOROPENER_PORT:-6532}"
     volumes:
-      - ./config.ini:/app/config.ini:ro
+      - ./config.ini:/app/config.ini   # must be writable: the admin page saves settings here
       - ./users.json:/app/users.json
       - ./logs:/app/logs
     restart: unless-stopped
@@ -68,10 +68,13 @@ services:
 git clone https://github.com/Sloth-on-meth/DoorOpener.git && cd DoorOpener
 cp config.ini.example config.ini   # edit with your HA URL, token, entity
 cp .env.example .env               # set FLASK_SECRET_KEY at minimum
+touch users.json                   # must exist, or Docker creates a folder with this name
 docker compose up -d
 ```
 
 The published image is multi-architecture (`linux/amd64` and `linux/arm64`), so the same compose file works on an ARM64 board, such as a Raspberry Pi running a 64-bit OS. 32-bit ARM systems (`linux/arm/v7`) are not supported.
+
+Image tags: `latest` is the newest release, `v1.15.1` and similar pin one release, and `main` is the newest merged code that has not been released yet.
 
 Then open `http://localhost:6532` on the Docker host, or the URL configured on your reverse proxy. The port is published on `127.0.0.1` by default; see `DOOROPENER_BIND` below if you need it reachable directly.
 
@@ -79,8 +82,9 @@ Then open `http://localhost:6532` on the Docker host, or the URL configured on y
 
 ```bash
 docker build -t dooropener:latest .
+touch users.json   # must exist, or Docker creates a folder with this name
 docker run -d --env-file .env \
-  -v $(pwd)/config.ini:/app/config.ini:ro \
+  -v $(pwd)/config.ini:/app/config.ini \
   -v $(pwd)/users.json:/app/users.json \
   -v $(pwd)/logs:/app/logs \
   -p 127.0.0.1:6532:6532 dooropener:latest
@@ -92,6 +96,8 @@ docker run -d --env-file .env \
 pip install -r requirements.txt
 python app.py
 ```
+
+To run the tests: `pip install -r requirements-dev.txt && pytest`.
 
 ---
 

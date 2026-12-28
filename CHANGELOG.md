@@ -1,3 +1,24 @@
+## Unreleased
+
+### ⚠️ Upgrade notes
+- **The app refuses to start if `switch_entity` is not a `switch.`, `lock.`, `input_boolean.` or `group.` entity.** Other types never worked: Home Assistant accepted the call and did nothing.
+- **`config.ini` should be mounted writable.** The README example used `:ro`, which makes saving settings from the admin page fail.
+- **The `latest` Docker tag now only moves when a release is published.** It used to be rebuilt on every merge to `main`. To keep getting unreleased builds, switch to the new `main` tag.
+
+### 🔐 Security & Hardening
+- **IPv6 clients are rate-limited per /64 network** instead of per address. One connection has a whole /64, so every guess could come from a fresh address and was never blocked.
+- **Logging out of the admin page ends that session on the server.** A copied cookie used to keep working for up to 30 days. Logouts are kept in `logs/revoked_admin_sessions.json`.
+
+### 🐛 Bug Fixes
+- **A door that is missing or unavailable in Home Assistant is reported as a failure**, not logged as "Door opened".
+- **Users migrated while `config.ini` is read-only can be edited and deactivated.** Deleting one is refused while its old PIN is still in `config.ini`, since that PIN would start working again.
+- **The dashboard includes rotated log files**, so history no longer drops to zero every 1 MB. The log table shows the newest 5000 entries. Clearing logs covers the rotated files too.
+- **The keypad waits 2 seconds before submitting on its own** (was 0.7), so a pause while typing a longer PIN doesn't count as a wrong attempt. Eight digits still submit right away.
+- **Enabling OIDC with missing settings logs an error** naming them, instead of silently hiding the SSO button.
+
+### 🛠️ Technical
+- Test tools moved to `requirements-dev.txt`, so they are no longer in the Docker image. Added the MIT `LICENSE` file the README links to.
+
 ## v[1.15.0] - 2026-11-05
 
 ### ⚠️ Upgrade notes (changed defaults)

@@ -1,0 +1,4 @@
+-r requirements.txt
+pytest == 9.0.3
+pytest-cov == 6.1.0
+bandit == 1.8.3
