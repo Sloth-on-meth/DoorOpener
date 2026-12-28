@@ -121,13 +121,17 @@ SESSION_COOKIE_SECURE=true    # set false only for local HTTP dev
 
 ### config.ini
 
+Keep comments on their own line: text after a value is read as part of the value.
+
 ```ini
 [HomeAssistant]
 url = http://homeassistant.local:8123
 token = your_long_lived_access_token
 switch_entity = switch.your_door_opener
-# battery_entity = sensor.your_door_battery   # defaults to sensor.<device>_battery
-# ca_bundle = /etc/dooropener/ha-ca.pem       # custom CA for self-signed HA certs
+# Battery sensor; defaults to sensor.<device>_battery
+# battery_entity = sensor.your_door_battery
+# Custom CA for self-signed HA certs
+# ca_bundle = /etc/dooropener/ha-ca.pem
 
 [admin]
 # Replace with a real password or a Werkzeug hash; startup rejects this placeholder.
@@ -136,22 +140,32 @@ switch_entity = switch.your_door_opener
 admin_password = change-me
 
 [server]
+# Only used without Docker; in Docker set DOOROPENER_PORT in .env
 port = 6532
-test_mode = false              # WARNING: if true, door will NOT open — dev only
-# page_title = Sunset Apartments   # displayed above keypad; omit to hide
-# secret_key = ...             # alternative to FLASK_SECRET_KEY env var
-67mode = false                 # enable 6-7 easter egg
+# WARNING: if true, door will NOT open — dev only
+test_mode = false
+# Displayed above keypad; omit to hide
+# page_title = Sunset Apartments
+# Alternative to FLASK_SECRET_KEY env var
+# secret_key = ...
+# Enable 6-7 easter egg
+67mode = false
 
 [security]
-max_attempts = 5               # failed attempts per IP before block
+# Failed attempts per IP before block
+max_attempts = 5
 block_time_minutes = 5
 max_global_attempts_per_hour = 50
-session_max_attempts = 3       # failed attempts per session before block
-admin_session_hours = 12       # admin dashboard session ends this long after login
-admin_remember_days = 30       # ...or this long when "remember me" is ticked
+# Failed attempts per session before block
+session_max_attempts = 3
+# Admin dashboard session ends this many hours after login
+admin_session_hours = 12
+# ...or this many days when "remember me" is ticked
+admin_remember_days = 30
 
 [pushbullet]
-# api_token = your_pushbullet_token   # enables problem-report button on keypad
+# Enables problem-report button on keypad
+# api_token = your_pushbullet_token
 ```
 
 > **`test_mode`**: A startup warning is logged and a banner is shown in the admin panel when this is `true`. Never leave it enabled in production — the door will silently succeed without opening.
@@ -183,7 +197,7 @@ DoorOpener stores users in `users.json`. Manage them through the admin dashboard
 - Activate / deactivate without deletion
 - View creation date, last used, and open count
 - Migrate legacy users from `config.ini [pins]` to the JSON store (individually or all at once)
-- Clear logs (test data or all)
+- Clear all logs
 - 24-hour activity bar chart and leaderboard
 
 ### Migrating from config.ini pins
@@ -220,7 +234,8 @@ client_id = your_client_id
 client_secret = your_client_secret
 redirect_uri = https://your.domain/oidc/callback
 
-# Group required to access admin dashboard (optional)
+# SSO users in this group are logged in to the admin dashboard.
+# Leave empty = no admin access through SSO; the admin password still works
 admin_group = dooropener-admins
 
 # Group allowed to open the door via OIDC (leave empty = all authenticated users)
@@ -285,7 +300,7 @@ Enable in `config.ini`:
 67mode = true
 ```
 
-Disabled by default — no client-side code is shipped when off.
+Disabled by default. When off, typing `6767` does nothing special; the animation code is still part of `static/index.js`, but never runs.
 
 ---
 
