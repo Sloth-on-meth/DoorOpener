@@ -417,10 +417,15 @@ global_last_reset = get_current_time()
 block_strikes = defaultdict(int)
 MAX_BLOCK_TIME = timedelta(hours=24)
 
-# Per-client last-seen times (monotonic seconds) so idle rate-limit state can be
-# evicted. Without this, the dicts above grow unbounded as distinct IPs/sessions
-# accumulate keys that are never removed — a slow memory-exhaustion vector.
-_rate_limit_last_seen: dict[str, float] = {}
+# Last-seen times (monotonic seconds, oldest first) of the addresses and sessions the dicts above hold
+# state for. Only a failed attempt adds an entry: a client that drops its cookies gets a new session ID on
+# every request, so storing something per request would let it fill the memory. Idle entries are swept,
+# and MAX_TRACKED_CLIENTS caps each dict. The caps are separate so that a flood of new sessions can't
+# push out the block on the address it comes from.
+_rate_limit_last_seen: dict[str, float] = {}  # by address
+_session_last_seen: dict[str, float] = {}  # by session ID
+_rate_limit_lock = threading.RLock()
+MAX_TRACKED_CLIENTS = 10_000
 _last_cleanup_mono = time.monotonic()
 RATE_LIMIT_CLEANUP_INTERVAL = 300  # seconds between sweeps
 
@@ -577,13 +582,65 @@ def get_client_identifier():
     # Accept-Language): rotating them would hand an attacker a fresh failure counter per request.
     identifier = rate_limit_key(primary_ip)
 
-    # Record activity so idle rate-limit state for these keys can be evicted later.
-    now_mono = time.monotonic()
-    for key in (session_id, identifier):
-        if key:
-            _rate_limit_last_seen[key] = now_mono
+    # Keep the state of a client that is still active, but never create any here: see
+    # _rate_limit_last_seen.
+    with _rate_limit_lock:
+        for seen, key in ((_rate_limit_last_seen, identifier), (_session_last_seen, session_id)):
+            if key in seen:
+                _mark_seen(seen, key)
 
     return primary_ip, session_id, identifier
+
+
+def _mark_seen(seen, key):
+    """Move `key` to the newest end of `seen`."""
+    seen.pop(key, None)
+    seen[key] = time.monotonic()
+
+
+def _active_block(blocked_until, key, now):
+    """When the block on `key` ends, or None if it isn't blocked. Reading never adds an entry."""
+    until = blocked_until.get(key)
+    return until if until and now < until else None
+
+
+def _forget_client(key):
+    """Drop all rate-limit state stored under `key` (an address or a session ID)."""
+    with _rate_limit_lock:
+        for state in (
+            _rate_limit_last_seen,
+            _session_last_seen,
+            ip_failed_attempts,
+            session_failed_attempts,
+            ip_blocked_until,
+            session_blocked_until,
+            block_strikes,
+        ):
+            state.pop(key, None)
+
+
+def record_client_failure(identifier, session_id):
+    """Count one failed attempt against the address and the session."""
+    with _rate_limit_lock:
+        ip_failed_attempts[identifier] += 1
+        session_failed_attempts[session_id] += 1
+        _mark_seen(_rate_limit_last_seen, identifier)
+        _mark_seen(_session_last_seen, session_id)
+        _enforce_client_cap(_rate_limit_last_seen, ip_blocked_until)
+        _enforce_client_cap(_session_last_seen, session_blocked_until)
+
+
+def _enforce_client_cap(seen, blocked_until):
+    """Once `seen` is over MAX_TRACKED_CLIENTS, forget a tenth of its clients, so that the scan isn't
+    repeated on every request. The longest idle go first, and blocked ones only if nothing else is left."""
+    if len(seen) <= MAX_TRACKED_CLIENTS:
+        return
+    now = get_current_time()
+    # The newest is the client that just failed: its block is set after this, so it must stay.
+    # sorted() is stable, so each group stays oldest first.
+    candidates = sorted(list(seen)[:-1], key=lambda key: _active_block(blocked_until, key, now) is not None)
+    for key in candidates[: len(seen) - MAX_TRACKED_CLIENTS * 9 // 10]:
+        _forget_client(key)
 
 
 def _cleanup_rate_limit_state():
@@ -605,19 +662,15 @@ def _cleanup_rate_limit_state():
     ttl_seconds = max(BLOCK_TIME.total_seconds(), MAX_BLOCK_TIME.total_seconds(), 3600) + 600
     cutoff = now_mono - ttl_seconds
 
-    stale_keys = [k for k, seen in _rate_limit_last_seen.items() if seen < cutoff]
-    for k in stale_keys:
-        _rate_limit_last_seen.pop(k, None)
-        ip_failed_attempts.pop(k, None)
-        session_failed_attempts.pop(k, None)
-        ip_blocked_until.pop(k, None)
-        session_blocked_until.pop(k, None)
-        block_strikes.pop(k, None)
+    with _rate_limit_lock:
+        for last_seen in (_rate_limit_last_seen, _session_last_seen):
+            for k in [k for k, seen in last_seen.items() if seen < cutoff]:
+                _forget_client(k)
 
     # Always drop already-expired block timestamps, even for recently-seen keys.
     for blocked in (ip_blocked_until, session_blocked_until):
-        for k in [k for k, v in blocked.items() if v is not None and v < now]:
-            del blocked[k]
+        for k in [k for k, v in list(blocked.items()) if v is not None and v < now]:
+            blocked.pop(k, None)
 
     # Forget clients whose repeated audit entries have long stopped.
     with _audit_repeats_lock:
@@ -937,20 +990,12 @@ def _entity_not_reacting(response):
 def _enforce_active_block(session_id, identifier, now, primary_ip, user):
     """If the session or IP is currently blocked, log it and return a (response, 429)
     tuple; otherwise return None. Shared by the PIN and OIDC success paths."""
-    sess_blocked = session_blocked_until[session_id] and now < session_blocked_until[session_id]
-    ip_blocked = ip_blocked_until[identifier] and now < ip_blocked_until[identifier]
-    if not (sess_blocked or ip_blocked):
+    blocks = (_active_block(session_blocked_until, session_id, now), _active_block(ip_blocked_until, identifier, now))
+    if not any(blocks):
         return None
 
-    remaining = 0
-    blocked_until_ts = None
-    if sess_blocked:
-        remaining = max(remaining, int((session_blocked_until[session_id] - now).total_seconds()))
-        blocked_until_ts = session_blocked_until[session_id].timestamp()
-    if ip_blocked:
-        remaining = max(remaining, int((ip_blocked_until[identifier] - now).total_seconds()))
-        ts = ip_blocked_until[identifier].timestamp()
-        blocked_until_ts = max(blocked_until_ts or ts, ts)
+    blocked_until = max(filter(None, blocks))
+    remaining = int((blocked_until - now).total_seconds())
 
     log_attempt(
         "BLOCK_ENFORCED",
@@ -965,7 +1010,7 @@ def _enforce_active_block(session_id, identifier, now, primary_ip, user):
             {
                 "status": "error",
                 "message": "Too many failed attempts. Please try again later.",
-                "blocked_until": blocked_until_ts,
+                "blocked_until": blocked_until.timestamp(),
             }
         ),
         429,
@@ -1075,8 +1120,9 @@ def open_door():
             )
 
         # Check in-memory session-based blocking (fallback when running single-worker)
-        if session_blocked_until[session_id] and now < session_blocked_until[session_id]:
-            remaining = (session_blocked_until[session_id] - now).total_seconds()
+        session_block = _active_block(session_blocked_until, session_id, now)
+        if session_block:
+            remaining = (session_block - now).total_seconds()
             log_attempt(
                 "SESSION_BLOCKED",
                 f"Session blocked for {int(remaining)} more seconds",
@@ -1089,15 +1135,16 @@ def open_door():
                     {
                         "status": "error",
                         "message": "Too many failed attempts. Please try again later.",
-                        "blocked_until": session_blocked_until[session_id].timestamp(),
+                        "blocked_until": session_block.timestamp(),
                     }
                 ),
                 429,
             )
 
         # Check IP-based blocking (fallback)
-        if ip_blocked_until[identifier] and now < ip_blocked_until[identifier]:
-            remaining = (ip_blocked_until[identifier] - now).total_seconds()
+        ip_block = _active_block(ip_blocked_until, identifier, now)
+        if ip_block:
+            remaining = (ip_block - now).total_seconds()
             log_attempt(
                 "IP_BLOCKED",
                 f"IP blocked for {int(remaining)} more seconds",
@@ -1110,7 +1157,7 @@ def open_door():
                     {
                         "status": "error",
                         "message": "Too many failed attempts. Please try again later.",
-                        "blocked_until": ip_blocked_until[identifier].timestamp(),
+                        "blocked_until": ip_block.timestamp(),
                     }
                 ),
                 429,
@@ -1153,14 +1200,8 @@ def open_door():
 
             matched_user = oidc_user or "oidc-user"
             # Reset failed attempts upon authorized OIDC use (no active block reached here)
-            ip_failed_attempts[identifier] = 0
-            session_failed_attempts[session_id] = 0
-            block_strikes.pop(identifier, None)
-            block_strikes.pop(session_id, None)
-            if identifier in ip_blocked_until:
-                del ip_blocked_until[identifier]
-            if session_id in session_blocked_until:
-                del session_blocked_until[session_id]
+            _forget_client(identifier)
+            _forget_client(session_id)
 
             return _send_open_command(matched_user, primary_ip, session_id, now, via_oidc=True)
 
@@ -1173,8 +1214,7 @@ def open_door():
         pin_valid, validated_pin = validate_pin_input(pin_from_request)
         if not pin_valid:
             # Increment all counters on invalid input
-            ip_failed_attempts[identifier] += 1
-            session_failed_attempts[session_id] += 1
+            record_client_failure(identifier, session_id)
             record_global_failure(primary_ip, session_id, now)
 
             reason = "Invalid PIN format"  # Error message
@@ -1197,14 +1237,8 @@ def open_door():
                 return blocked
 
             # Reset failed attempts on successful auth (no active block reached here)
-            ip_failed_attempts[identifier] = 0
-            session_failed_attempts[session_id] = 0
-            block_strikes.pop(identifier, None)
-            block_strikes.pop(session_id, None)
-            if identifier in ip_blocked_until:
-                del ip_blocked_until[identifier]
-            if session_id in session_blocked_until:
-                del session_blocked_until[session_id]
+            _forget_client(identifier)
+            _forget_client(session_id)
             session.pop("blocked_until_ts", None)
 
             return _send_open_command(matched_user, primary_ip, session_id, now)
@@ -1216,8 +1250,7 @@ def open_door():
             disabled_user = users_store.find_disabled_user_by_pin(pin_from_request)
 
             # Failed authentication - increment all counters
-            ip_failed_attempts[identifier] += 1
-            session_failed_attempts[session_id] += 1
+            record_client_failure(identifier, session_id)
             record_global_failure(primary_ip, session_id, now)
 
             # Check session-based blocking first (harder to bypass)
@@ -1247,10 +1280,11 @@ def open_door():
                 log_attempt("AUTH_FAILURE", reason, primary_ip=primary_ip, session_id=session_id, now=now)
             # Include blocked_until if a block is now active
             resp = {"status": "error", "message": reason}
-            if session_blocked_until[session_id] and now < session_blocked_until[session_id]:
-                resp["blocked_until"] = session_blocked_until[session_id].timestamp()
-            elif ip_blocked_until[identifier] and now < ip_blocked_until[identifier]:
-                resp["blocked_until"] = ip_blocked_until[identifier].timestamp()
+            active_block = _active_block(session_blocked_until, session_id, now) or _active_block(
+                ip_blocked_until, identifier, now
+            )
+            if active_block:
+                resp["blocked_until"] = active_block.timestamp()
             return jsonify(resp), 401
 
     except HTTPException:
@@ -1479,8 +1513,9 @@ def admin_auth():
 
     # Check if this session is currently blocked
     now = get_current_time()
-    if session_blocked_until.get(session_id) and now < session_blocked_until[session_id]:
-        remaining = (session_blocked_until[session_id] - now).total_seconds()
+    session_block = _active_block(session_blocked_until, session_id, now)
+    if session_block:
+        remaining = (session_block - now).total_seconds()
         log_attempt(
             "ADMIN_SESSION_BLOCKED",
             f"Admin auth blocked for {int(remaining)}s",
@@ -1500,8 +1535,9 @@ def admin_auth():
         )
 
     # Check if this IP is currently blocked (catches multi-session brute force)
-    if ip_blocked_until.get(identifier) and now < ip_blocked_until[identifier]:
-        remaining = (ip_blocked_until[identifier] - now).total_seconds()
+    ip_block = _active_block(ip_blocked_until, identifier, now)
+    if ip_block:
+        remaining = (ip_block - now).total_seconds()
         log_attempt(
             "ADMIN_IP_BLOCKED",
             f"Admin auth IP-blocked for {int(remaining)}s",
@@ -1522,14 +1558,8 @@ def admin_auth():
 
     if verify_admin_password(password):
         # Success: clear counters for this session and IP
-        session_failed_attempts[session_id] = 0
-        if session_id in session_blocked_until:
-            del session_blocked_until[session_id]
-        ip_failed_attempts[identifier] = 0
-        block_strikes.pop(session_id, None)
-        block_strikes.pop(identifier, None)
-        if identifier in ip_blocked_until:
-            del ip_blocked_until[identifier]
+        _forget_client(identifier)
+        _forget_client(session_id)
 
         session["admin_authenticated"] = True
         session["admin_login_time"] = now.isoformat()
@@ -1560,8 +1590,7 @@ def admin_auth():
         return jsonify({"status": "success"})
     else:
         # Failure: increment session and IP counters
-        session_failed_attempts[session_id] += 1
-        ip_failed_attempts[identifier] += 1
+        record_client_failure(identifier, session_id)
 
         # Block session after SESSION_MAX_ATTEMPTS failures
         if session_failed_attempts[session_id] >= SESSION_MAX_ATTEMPTS:

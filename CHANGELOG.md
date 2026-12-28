@@ -7,6 +7,7 @@
 ### 🔐 Security & Hardening
 - **IPv6 clients are rate-limited per /64 network** instead of per address. One connection has a whole /64, so every guess could come from a fresh address and was never blocked.
 - **Logging out of the admin page ends that session on the server.** A copied cookie used to keep working for up to 30 days. Logouts are kept in `logs/revoked_admin_sessions.json`.
+- **Requests without cookies no longer fill the memory.** Each one stored a new session for 24 hours, even while its address was blocked, and the restart that follows running out of memory clears every lockout. Only failed attempts are stored now, for at most 10,000 addresses and 10,000 sessions.
 
 ### 🐛 Bug Fixes
 - **A door that is missing or unavailable in Home Assistant is reported as a failure**, not logged as "Door opened".
