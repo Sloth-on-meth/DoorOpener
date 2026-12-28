@@ -196,12 +196,14 @@ class UsersStore:
             raise ValueError("Invalid username")
         if not self._validate_pin(pin):
             raise ValueError("Invalid pin")
+        if not isinstance(active, bool):
+            raise ValueError("Invalid active flag")
         if username in self.data["users"]:
             raise KeyError("User already exists")
         now = _now_iso()
         self.data["users"][username] = {
             "pin": pin,
-            "active": bool(active),
+            "active": active,
             "created_at": now,
             "updated_at": now,
             "last_used_at": None,
@@ -215,8 +217,8 @@ class UsersStore:
             raise KeyError("User not found")
         if pin is not None and not self._validate_pin(pin):
             raise ValueError("Invalid pin")
-        if active is not None:
-            active = bool(active)
+        if active is not None and not isinstance(active, bool):
+            raise ValueError("Invalid active flag")
         meta = self.data["users"][username]
         if pin is not None:
             meta["pin"] = pin

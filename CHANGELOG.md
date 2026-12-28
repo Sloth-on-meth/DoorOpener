@@ -19,6 +19,7 @@
 - **PINs starting with `6767` can be typed with `67mode` on.** The animation cleared the keypad at the fourth digit; it now plays only after a 2-second pause on exactly `6767`. A PIN that is exactly `6767` needs ✓ or Enter.
 - **Enabling OIDC with missing settings logs an error** naming them, instead of silently hiding the SSO button.
 - **A locked-out admin sees "Too many failed attempts"** on the login page. It said "Invalid admin password" even when the password was right.
+- **Requests with the wrong type of value get a `400`.** A numeric admin password caused a `500`, and `"active": "false"` (text instead of `false`) left a user active. The same check covers the other admin forms and the problem report.
 
 ### 🛠️ Technical
 - Test tools moved to `requirements-dev.txt`, so they are no longer in the Docker image. Added the MIT `LICENSE` file the README links to.
