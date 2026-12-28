@@ -95,6 +95,8 @@ pip install -r requirements.txt
 python app.py
 ```
 
+Clients are assumed to connect directly, so `X-Forwarded-*` headers are ignored. If you put a reverse proxy in front, set `trusted_proxies = 1` under `[server]` in `config.ini`; otherwise all visitors share the proxy's IP and its rate limit.
+
 To run the tests: `pip install -r requirements-dev.txt && pytest`.
 
 ---
@@ -107,7 +109,7 @@ To run the tests: `pip install -r requirements-dev.txt && pytest`.
 FLASK_SECRET_KEY=<64 hex chars>   # required, min 16 chars; python -c "import secrets; print(secrets.token_hex(32))"
 DOOROPENER_PORT=6532          # default 6532
 DOOROPENER_BIND=127.0.0.1     # interface docker-compose publishes the port on (keep local behind a reverse proxy)
-DOOROPENER_TRUSTED_PROXIES=1  # reverse proxies whose X-Forwarded-For is trusted; 0 if clients connect directly
+DOOROPENER_TRUSTED_PROXIES=1  # reverse proxies whose X-Forwarded-For is trusted; 0 if clients connect directly (default 1 in Docker, otherwise 0)
 TZ=Europe/Amsterdam           # default UTC
 PUID=1000                     # aligns container user to your host user
 PGID=1000
