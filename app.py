@@ -1125,11 +1125,10 @@ def open_door():
         # Determine if OIDC session can open without PIN
         # OIDC must be fully enabled (oauth registered), otherwise treat as unauthenticated
         oidc_auth = bool(oauth) and bool(session.get("oidc_authenticated"))
-        oidc_exp = session.get("oidc_exp")
 
         # Check token expiration
         oidc_session_expired = False
-        if oidc_auth and (not oidc_exp or oidc_exp < time.time()):
+        if oidc_auth and _oidc_session_expired():
             # OIDC session has expired, clear all relevant session data
             session.pop("oidc_authenticated", None)
             session.pop("oidc_user", None)
@@ -1795,11 +1794,18 @@ def report_problem():
     return jsonify({"status": "ok"})
 
 
+def _oidc_session_expired():
+    """True if the SSO login in this session is past its expiry, or has none recorded."""
+    oidc_exp = session.get("oidc_exp")
+    return not oidc_exp or oidc_exp < time.time()
+
+
 @app.route("/auth/status")
 def auth_status():
     """Return current authentication status and OIDC capability flags for UI."""
     enabled = bool(oauth)
-    authenticated = enabled and bool(session.get("oidc_authenticated"))
+    # Same expiry rule as /open-door, so the page never offers an SSO open that would be refused
+    authenticated = enabled and bool(session.get("oidc_authenticated")) and not _oidc_session_expired()
     return jsonify(
         {
             "oidc_enabled": enabled,
