@@ -1,4 +1,4 @@
-## Unreleased
+## v[1.16.0] - 2026-12-29
 
 ### ⚠️ Upgrade notes
 - **The app refuses to start if `switch_entity` is not a `switch.`, `lock.`, `input_boolean.` or `group.` entity.** Other types never worked: Home Assistant accepted the call and did nothing.
@@ -19,6 +19,19 @@
 - **PINs starting with `6767` can be typed with `67mode` on.** The animation cleared the keypad at the fourth digit; it now plays only after a 2-second pause on exactly `6767`. A PIN that is exactly `6767` needs ✓ or Enter.
 - **Enabling OIDC with missing settings logs an error** naming them, instead of silently hiding the SSO button.
 - **A locked-out admin sees "Too many failed attempts"** on the login page. It said "Invalid admin password" even when the password was right.
+
+### ✨ Features
+- **Statistics tab in the admin page:** the last 14 days, time of day, a weekday-by-hour heatmap, most active users and security blocks. Test-mode entries are left out of the numbers.
+- **Admin logs are split into Door, Security, Admin and System**, with a readable label for each event.
+- **The keypad has a button to show the typed PIN**, and says when the device is offline or the server has a problem. The typed PIN is kept so you can retry.
+- **Edit User can generate a PIN**, like Add User.
+- **The keypad and the admin dialogs work better with a keyboard and a screen reader.**
+
+### 🔒 Reliability
+- **A full disk no longer empties `users.json`.** Saves check for free space first, and backups are kept in the log folder.
+- **The app no longer hangs on battery polling** when Home Assistant doesn't answer.
+- **Repeated refused requests can't push real entries out of the audit log.** Changes to the notice, test mode and background are now logged too.
+- **Updates to the app's scripts and styles load right away** instead of running old scripts from the browser's cache.
 
 ### 🛠️ Technical
 - Test tools moved to `requirements-dev.txt`, so they are no longer in the Docker image. Added the MIT `LICENSE` file the README links to.
