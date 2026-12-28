@@ -47,13 +47,6 @@
                 currentPin += digit;
                 updatePinDisplay();
 
-                // Easter egg
-                if (DOOR_CONFIG.easterEgg && currentPin === '6767') {
-                    if (autoSubmitTimer) { clearTimeout(autoSubmitTimer); autoSubmitTimer = null; }
-                    triggerEasterEgg();
-                    return;
-                }
-
                 // Haptic feedback
                 if (window.navigator.vibrate) {
                     window.navigator.vibrate(30);
@@ -66,7 +59,12 @@
                 }
                 if (currentPin.length >= 4) {
                     autoSubmitTimer = setTimeout(() => {
-                        if (!isKeypadLocked() && currentPin.length >= 4) {
+                        if (isKeypadLocked() || currentPin.length < 4) return;
+                        // Easter egg: only once typing has paused, so longer PINs starting with 6767
+                        // can still be entered. Submitting by hand sends 6767 as a normal PIN.
+                        if (DOOR_CONFIG.easterEgg && currentPin === '6767') {
+                            triggerEasterEgg();
+                        } else {
                             openDoor();
                         }
                     }, autoSubmitDelay(currentPin.length));
