@@ -171,28 +171,34 @@ config_path = os.path.join(os.path.dirname(__file__), "config.ini")
 config.read(config_path)
 
 
+# Held for a whole change -> save -> (on failure) roll back, so no other request sees or saves a change
+# that is about to be undone.
+_config_lock = threading.RLock()
+
+
 def set_config_option_and_save(section: str, option: str, value) -> None:
     """Set (or, with value=None, remove) one option and persist it.
 
-    If saving fails, the in-memory config is put back as it was before raising. Otherwise the
-    next unrelated save (another setting, a user migration) would silently write a change the
-    admin was told had failed.
+    If saving fails for any reason, the in-memory config is put back as it was before raising.
+    Otherwise the next unrelated save (another setting, a user migration) would silently write a
+    change the admin was told had failed.
     """
-    if not config.has_section(section):
-        config.add_section(section)
-    previous = config.get(section, option, fallback=None)
-    if value is None:
-        config.remove_option(section, option)
-    else:
-        config.set(section, option, value)
-    try:
-        save_config()
-    except OSError:
-        if previous is None:
+    with _config_lock:
+        if not config.has_section(section):
+            config.add_section(section)
+        previous = config.get(section, option, fallback=None)
+        if value is None:
             config.remove_option(section, option)
         else:
-            config.set(section, option, previous)
-        raise
+            config.set(section, option, value)
+        try:
+            save_config()
+        except Exception:
+            if previous is None:
+                config.remove_option(section, option)
+            else:
+                config.set(section, option, previous)
+            raise
 
 
 def save_config() -> None:
@@ -2302,14 +2308,15 @@ def admin_users_delete(username: str):
 
 def _remove_config_pin(username: str) -> bool:
     """Remove a user from config.ini [pins]. False (and nothing changed) if it can't be saved."""
-    try:
-        if config.has_option("pins", username):
-            set_config_option_and_save("pins", username, None)
-    except Exception as e:
-        logger.warning(f"Failed to remove {username} from config.ini: {e}")
-        return False
-    user_pins.pop(username, None)
-    return True
+    with _config_lock:
+        try:
+            if config.has_option("pins", username):
+                set_config_option_and_save("pins", username, None)
+        except Exception as e:
+            logger.warning(f"Failed to remove {username} from config.ini: {e}")
+            return False
+        user_pins.pop(username, None)
+        return True
 
 
 @app.route("/admin/users/<username>/migrate", methods=["POST"])
