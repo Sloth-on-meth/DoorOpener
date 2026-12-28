@@ -15,6 +15,7 @@
 - **The dashboard includes rotated log files**, so history no longer drops to zero every 1 MB. The log table shows the newest 5000 entries. Clearing logs covers the rotated files too.
 - **The keypad waits 2 seconds before submitting on its own** (was 0.7), so a pause while typing a longer PIN doesn't count as a wrong attempt. Eight digits still submit right away.
 - **Enabling OIDC with missing settings logs an error** naming them, instead of silently hiding the SSO button.
+- **SSO logout works when the provider can't be reached.** You are logged out of DoorOpener and returned to the keypad with a short message, instead of a raw JSON error.
 
 ### 🛠️ Technical
 - Test tools moved to `requirements-dev.txt`, so they are no longer in the Docker image. Added the MIT `LICENSE` file the README links to.
