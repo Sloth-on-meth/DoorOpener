@@ -3,19 +3,23 @@
 ### ⚠️ Upgrade notes
 - **The app refuses to start if `switch_entity` is not a `switch.`, `lock.`, `input_boolean.` or `group.` entity.** Other types never worked: Home Assistant accepted the call and did nothing.
 - **`config.ini` should be mounted writable.** The README example used `:ro`, which makes saving settings from the admin page fail.
+- **Without Docker, `trusted_proxies` now defaults to 0.** If you run `python app.py` behind a reverse proxy, set `trusted_proxies = 1` under `[server]`. If clients connect directly, remove `trusted_proxies = 1` from your `config.ini`: the old example file included it, and it leaves the rate limits open to forged headers. Docker setups don't change.
 - **The `latest` Docker tag now only moves when a release is published.** It used to be rebuilt on every merge to `main`. To keep getting unreleased builds, switch to the new `main` tag.
 
 ### 🔐 Security & Hardening
 - **IPv6 clients are rate-limited per /64 network** instead of per address. One connection has a whole /64, so every guess could come from a fresh address and was never blocked.
+- **Forged `X-Forwarded-For` headers no longer get around the rate limits when running without Docker.** One proxy was trusted by default, so a direct caller could pick a new IP for every PIN guess.
 - **Logging out of the admin page ends that session on the server.** A copied cookie used to keep working for up to 30 days. Logouts are kept in `logs/revoked_admin_sessions.json`.
 
 ### 🐛 Bug Fixes
 - **A door that is missing or unavailable in Home Assistant is reported as a failure**, not logged as "Door opened".
+- **An expired SSO login counts as signed out**, so the page shows the login button instead of an "Open with SSO" button that fails.
 - **Users migrated while `config.ini` is read-only can be edited and deactivated.** Deleting one is refused while its old PIN is still in `config.ini`, since that PIN would start working again.
 - **The dashboard includes rotated log files**, so history no longer drops to zero every 1 MB. The log table shows the newest 5000 entries. Clearing logs covers the rotated files too.
 - **The keypad waits 2 seconds before submitting on its own** (was 0.7), so a pause while typing a longer PIN doesn't count as a wrong attempt. Eight digits still submit right away.
+- **PINs starting with `6767` can be typed with `67mode` on.** The animation cleared the keypad at the fourth digit; it now plays only after a 2-second pause on exactly `6767`. A PIN that is exactly `6767` needs ✓ or Enter.
 - **Enabling OIDC with missing settings logs an error** naming them, instead of silently hiding the SSO button.
-- **An expired SSO login counts as signed out**, so the page shows the login button instead of an "Open with SSO" button that fails.
+- **A locked-out admin sees "Too many failed attempts"** on the login page. It said "Invalid admin password" even when the password was right.
 
 ### 🛠️ Technical
 - Test tools moved to `requirements-dev.txt`, so they are no longer in the Docker image. Added the MIT `LICENSE` file the README links to.
