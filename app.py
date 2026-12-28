@@ -277,6 +277,16 @@ def verify_admin_password(candidate: str) -> bool:
     return hmac.compare_digest(candidate.encode("utf-8"), admin_password.encode("utf-8"))
 
 
+def _admin_password_stamp() -> str:
+    """Identifies the configured admin password; stored in admin sessions so changing it ends them.
+
+    Session cookies are signed but readable, so this is keyed with the secret key: a plain hash
+    would let anyone holding a cookie guess the password offline.
+    """
+    key = app.secret_key if isinstance(app.secret_key, bytes) else app.secret_key.encode("utf-8")
+    return hmac.new(key, b"admin-password-stamp:" + admin_password.encode("utf-8"), hashlib.sha256).hexdigest()
+
+
 # Server Configuration
 server_port = int(os.environ.get("DOOROPENER_PORT", config.getint("server", "port", fallback=6532)))
 test_mode = config.getboolean("server", "test_mode", fallback=False)
@@ -1431,6 +1441,7 @@ def oidc_callback():
             session["admin_login_time"] = get_current_time().isoformat()
             session["admin_user"] = user
             session["admin_csrf_token"] = secrets.token_hex(32)
+            session["admin_password_stamp"] = _admin_password_stamp()
 
         # All users are redirected to the home page after login.
         return redirect(url_for("index"))
@@ -1534,6 +1545,7 @@ def admin_auth():
         session["admin_authenticated"] = True
         session["admin_login_time"] = now.isoformat()
         session["admin_csrf_token"] = secrets.token_hex(32)
+        session["admin_password_stamp"] = _admin_password_stamp()
         _warn_if_secure_cookie_over_http()
 
         # Set session to be permanent if remember_me is checked
@@ -2003,7 +2015,7 @@ def _revoke_admin_session():
 
 
 def _clear_admin_session():
-    for key in ("admin_authenticated", "admin_login_time", "admin_csrf_token", "admin_user"):
+    for key in ("admin_authenticated", "admin_login_time", "admin_csrf_token", "admin_user", "admin_password_stamp"):
         session.pop(key, None)
 
 
@@ -2012,9 +2024,13 @@ def _admin_session_valid() -> bool:
 
     The age is measured from the server-recorded login time: ADMIN_SESSION_MAX_AGE normally,
     ADMIN_REMEMBER_MAX_AGE for a "remember me" login. A session with a missing, unparsable or
-    future-dated login time is treated as expired, and an expired one is cleared.
+    future-dated login time is treated as expired, and an expired one is cleared. So is a session
+    started under a different admin password, or one from before sessions recorded that.
     """
     if not session.get("admin_authenticated"):
+        return False
+    if not hmac.compare_digest(session.get("admin_password_stamp", ""), _admin_password_stamp()):
+        _clear_admin_session()
         return False
     if _session_fingerprint() in _revoked_admin_sessions:
         _clear_admin_session()
