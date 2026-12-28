@@ -4,6 +4,7 @@ logs, keypad auto-submit timing and the OIDC configuration check."""
 import json
 import os
 import re
+import time
 from configparser import RawConfigParser
 from types import SimpleNamespace
 
@@ -187,6 +188,38 @@ def test_deleting_a_half_migrated_user_never_revives_the_config_pin(half_migrate
     e.make_writable()
     assert e.client.delete("/admin/users/alice", headers=e.csrf).status_code == 200
     assert e.app.get_effective_user_pins() == {} and not e.cfg.has_option("pins", "alice")
+
+
+def test_failed_config_removal_is_rolled_back_for_any_error(half_migrated):
+    e = half_migrated
+
+    def fail():
+        raise UnicodeEncodeError("utf-8", "x", 0, 1, "surrogates not allowed")
+
+    e.mp.setattr(e.app, "save_config", fail)
+    codes = [e.client.delete("/admin/users/alice", headers=e.csrf).status_code for _ in range(2)]
+    assert codes == [409, 409] and e.cfg.has_option("pins", "alice")
+
+
+def test_overlapping_deletes_cannot_skip_a_failing_config_save(half_migrated):
+    import threading
+
+    e = half_migrated
+    saving = threading.Event()
+
+    def slow_fail():
+        saving.set()
+        time.sleep(0.3)  # the option is gone from memory here; the other request must not see that
+        raise OSError(30, "Read-only file system")
+
+    e.mp.setattr(e.app, "save_config", slow_fail)
+    results = []
+    first = threading.Thread(target=lambda: results.append(e.app._remove_config_pin("alice")))
+    first.start()
+    assert saving.wait(5)
+    results.append(e.app._remove_config_pin("alice"))
+    first.join(5)
+    assert results == [False, False] and "alice" in e.app.user_pins
 
 
 # --- rotated logs -----------------------------------------------------------------------------

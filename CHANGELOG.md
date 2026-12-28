@@ -3,6 +3,7 @@
 ### ⚠️ Upgrade notes
 - **The app refuses to start if `switch_entity` is not a `switch.`, `lock.`, `input_boolean.` or `group.` entity.** Other types never worked: Home Assistant accepted the call and did nothing.
 - **`config.ini` should be mounted writable.** The README example used `:ro`, which makes saving settings from the admin page fail.
+- **The `latest` Docker tag now only moves when a release is published.** It used to be rebuilt on every merge to `main`. To keep getting unreleased builds, switch to the new `main` tag.
 
 ### 🔐 Security & Hardening
 - **IPv6 clients are rate-limited per /64 network** instead of per address. One connection has a whole /64, so every guess could come from a fresh address and was never blocked.
