@@ -29,8 +29,10 @@ admin_password = change-me-to-a-real-password
 port = 6532
 
 # Reverse proxies in front of the app whose X-Forwarded-For is trusted (0 = direct access).
+# Default: 1 in the Docker image, 0 otherwise. Only count proxies that really exist: with a higher
+# number, callers can fake their IP and get around the rate limits.
 # Can be overridden by DOOROPENER_TRUSTED_PROXIES.
-trusted_proxies = 1
+# trusted_proxies = 1
 
 # Test mode - when true, shows success message but doesn't actually open door
 test_mode = false
