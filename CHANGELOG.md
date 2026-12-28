@@ -13,6 +13,7 @@
 - **Users migrated while `config.ini` is read-only can be edited and deactivated.** Deleting one is refused while its old PIN is still in `config.ini`, since that PIN would start working again.
 - **The dashboard includes rotated log files**, so history no longer drops to zero every 1 MB. The log table shows the newest 5000 entries. Clearing logs covers the rotated files too.
 - **The keypad waits 2 seconds before submitting on its own** (was 0.7), so a pause while typing a longer PIN doesn't count as a wrong attempt. Eight digits still submit right away.
+- **One typo after a lockout no longer locks the keypad again for twice as long.** The failure count was only cleared by a correct PIN, so every wrong PIN after the first lockout doubled it (5, 10, 20, 40 minutes). A lockout now clears the count, so one typo afterwards is just a typo. Repeated rounds of wrong PINs still make the lockouts longer.
 - **Enabling OIDC with missing settings logs an error** naming them, instead of silently hiding the SSO button.
 
 ### 🛠️ Technical
