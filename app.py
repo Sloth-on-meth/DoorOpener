@@ -1,13 +1,15 @@
 #!/usr/bin/env python3
 """
-DoorOpener Web Portal v1.15.0
-------------------------------
+DoorOpener Web Portal
+--------------------
 A secure Flask web app to open a door via Home Assistant API, with visual keypad interface,
 enhanced multi-layer security, timezone support, and comprehensive brute force protection.
 """
 
+import hashlib
 import hmac
 import io
+import ipaddress
 import json
 import logging
 import os
@@ -307,8 +309,26 @@ oidc_admin_group = config.get("oidc", "admin_group", fallback="")
 oidc_user_group = config.get("oidc", "user_group", fallback="")
 require_pin_for_oidc = config.getboolean("oidc", "require_pin_for_oidc", fallback=False)
 
+
+def _oidc_problem():
+    """Why OIDC can't be used although it is enabled, or None if it can."""
+    if OAuth is None:
+        return "the Authlib package could not be imported"
+    settings = {
+        "issuer": oidc_issuer,
+        "client_id": oidc_client_id,
+        "client_secret": oidc_client_secret,
+        "redirect_uri": oidc_redirect_uri,
+    }
+    missing = [name for name, value in settings.items() if not value]
+    return f"missing [oidc] setting(s): {', '.join(missing)}" if missing else None
+
+
 oauth = None
-if oidc_enabled and OAuth is not None and all([oidc_issuer, oidc_client_id, oidc_client_secret, oidc_redirect_uri]):
+_oidc_error = _oidc_problem() if oidc_enabled else None
+if _oidc_error:
+    logger.error(f"OIDC is enabled but SSO login is unavailable: {_oidc_error}")
+if oidc_enabled and not _oidc_error:
     try:
         oauth = OAuth(app)
         oauth.register(
@@ -333,6 +353,25 @@ ha_token = config.get("HomeAssistant", "token", fallback=None)
 if not ha_token:
     raise RuntimeError("No Home Assistant token configured. Set [HomeAssistant] token in config.ini.")
 entity_id = config.get("HomeAssistant", "switch_entity")  # Backward compatible; can be lock or switch
+# "group" is a Home Assistant group of switches: switch.turn_on expands it to its members.
+SUPPORTED_ENTITY_DOMAINS = ("switch", "lock", "input_boolean", "group")
+
+
+def _reject_unsupported_entity(entity: str) -> None:
+    """Refuse an entity we have no working service call for.
+
+    Home Assistant answers 200 to switch.turn_on for e.g. a button entity and does nothing, so every
+    attempt would look like a success while the door stays shut.
+    """
+    domain, _, name = entity.partition(".")
+    if domain not in SUPPORTED_ENTITY_DOMAINS or not name:
+        raise RuntimeError(
+            f"Unsupported [HomeAssistant] switch_entity '{entity}'. Use a switch., lock. or input_boolean. entity "
+            "(wrap anything else, such as a button or script, in a template switch in Home Assistant)."
+        )
+
+
+_reject_unsupported_entity(entity_id)
 battery_entity = config.get(
     "HomeAssistant",
     "battery_entity",
@@ -365,6 +404,7 @@ _battery_cache: dict = {"level": None, "ts": float("-inf")}
 # polling keypad wait on an unresponsive Home Assistant would leave none to open the door.
 _battery_fetch_lock = threading.Lock()
 BATTERY_TIMEOUT = 3  # seconds
+ENTITY_CHECK_TIMEOUT = 3  # seconds
 
 # --- Enhanced Security & Rate Limiting ---
 ip_failed_attempts = defaultdict(int)
@@ -398,7 +438,7 @@ _THROTTLED_AUDIT_STATUSES = {
     "ADMIN_SESSION_BLOCKED",
     "ADMIN_IP_BLOCKED",
 }
-_audit_repeats: dict[tuple, list] = {}  # (status, ip) -> [monotonic time last written, skipped since]
+_audit_repeats: dict[tuple, list] = {}  # (status, client key) -> [monotonic time last written, skipped since]
 _audit_repeats_lock = threading.Lock()
 
 # Pushbullet configuration
@@ -504,6 +544,23 @@ def manifest_file():
         abort(404)
 
 
+def rate_limit_key(ip):
+    """The key an address is rate-limited under: the address itself, or its /64 network for IPv6.
+
+    A single IPv6 connection normally owns a whole /64 (2**64 addresses), so counting per address
+    would give an attacker a fresh failure counter for every guess.
+    """
+    try:
+        addr = ipaddress.ip_address(ip)
+    except ValueError:
+        return ip
+    if addr.version == 4:
+        return ip
+    if addr.ipv4_mapped:
+        return str(addr.ipv4_mapped)
+    return str(ipaddress.ip_network((int(addr), 64), strict=False))
+
+
 def get_client_identifier():
     """Get client identifier using multiple factors for better security"""
     # request.remote_addr is the only attacker-independent factor (given a correct
@@ -518,11 +575,11 @@ def get_client_identifier():
 
     # The throttling identifier must NOT include client-controlled headers (User-Agent,
     # Accept-Language): rotating them would hand an attacker a fresh failure counter per request.
-    identifier = primary_ip
+    identifier = rate_limit_key(primary_ip)
 
     # Record activity so idle rate-limit state for these keys can be evicted later.
     now_mono = time.monotonic()
-    for key in (primary_ip, session_id, identifier):
+    for key in (session_id, identifier):
         if key:
             _rate_limit_last_seen[key] = now_mono
 
@@ -821,7 +878,7 @@ def log_attempt(status, details, *, user="UNKNOWN", primary_ip=None, session_id=
     """
     ip = primary_ip if primary_ip is not None else request.remote_addr
     if status in _THROTTLED_AUDIT_STATUSES:
-        skipped = _audit_repeats_to_report(status, ip)
+        skipped = _audit_repeats_to_report(status, rate_limit_key(ip))
         if skipped is None:
             return
         if skipped:
@@ -846,6 +903,35 @@ def _ha_service_url():
     if entity_id.startswith("input_boolean."):
         return f"{ha_url}/api/services/input_boolean/turn_on"
     return f"{ha_url}/api/services/switch/turn_on"
+
+
+def _entity_not_reacting(response):
+    """Why the door cannot have opened although Home Assistant accepted the call, or None.
+
+    Home Assistant answers 200 even when the entity is missing or offline. The body lists the states
+    that changed; if ours is not in it, look the entity up. An unchanged state alone is no failure (a
+    lock can report late, a switch can already be on), and neither is a lookup that fails.
+    """
+    try:
+        changed = response.json()
+    except Exception:
+        return None
+    if not isinstance(changed, list) or any(isinstance(c, dict) and c.get("entity_id") == entity_id for c in changed):
+        return None
+    try:
+        state = requests.get(
+            f"{ha_url}/api/states/{entity_id}",
+            headers=ha_headers,
+            timeout=ENTITY_CHECK_TIMEOUT,
+            verify=(ha_ca_bundle or True),
+        )
+        if state.status_code == 404:
+            return f"{entity_id} does not exist in Home Assistant"
+        if state.status_code == 200 and state.json().get("state") == "unavailable":
+            return f"{entity_id} is unavailable in Home Assistant"
+    except Exception as e:
+        logger.warning(f"Could not check the state of {entity_id} after opening: {type(e).__name__}")
+    return None
 
 
 def _enforce_active_block(session_id, identifier, now, primary_ip, user):
@@ -919,6 +1005,10 @@ def _send_open_command(matched_user, primary_ip, session_id, now, *, via_oidc=Fa
         )
         response.raise_for_status()
         if response.status_code == 200:
+            reason = _entity_not_reacting(response)
+            if reason:
+                log_attempt("FAILURE", reason, user=matched_user, primary_ip=primary_ip, session_id=session_id, now=now)
+                return jsonify({"status": "error", "message": "The door is not responding"}), 502
             _record_success(test=False)
             return jsonify(
                 {
@@ -1410,8 +1500,8 @@ def admin_auth():
         )
 
     # Check if this IP is currently blocked (catches multi-session brute force)
-    if ip_blocked_until.get(primary_ip) and now < ip_blocked_until[primary_ip]:
-        remaining = (ip_blocked_until[primary_ip] - now).total_seconds()
+    if ip_blocked_until.get(identifier) and now < ip_blocked_until[identifier]:
+        remaining = (ip_blocked_until[identifier] - now).total_seconds()
         log_attempt(
             "ADMIN_IP_BLOCKED",
             f"Admin auth IP-blocked for {int(remaining)}s",
@@ -1435,11 +1525,11 @@ def admin_auth():
         session_failed_attempts[session_id] = 0
         if session_id in session_blocked_until:
             del session_blocked_until[session_id]
-        ip_failed_attempts[primary_ip] = 0
+        ip_failed_attempts[identifier] = 0
         block_strikes.pop(session_id, None)
-        block_strikes.pop(primary_ip, None)
-        if primary_ip in ip_blocked_until:
-            del ip_blocked_until[primary_ip]
+        block_strikes.pop(identifier, None)
+        if identifier in ip_blocked_until:
+            del ip_blocked_until[identifier]
 
         session["admin_authenticated"] = True
         session["admin_login_time"] = now.isoformat()
@@ -1471,16 +1561,16 @@ def admin_auth():
     else:
         # Failure: increment session and IP counters
         session_failed_attempts[session_id] += 1
-        ip_failed_attempts[primary_ip] += 1
+        ip_failed_attempts[identifier] += 1
 
         # Block session after SESSION_MAX_ATTEMPTS failures
         if session_failed_attempts[session_id] >= SESSION_MAX_ATTEMPTS:
             duration = next_block_duration(session_id)
             session_blocked_until[session_id] = now + duration
             details = f"Invalid admin password. Session blocked for {_minutes(duration)} minutes"
-        elif ip_failed_attempts[primary_ip] >= SESSION_MAX_ATTEMPTS:
-            duration = next_block_duration(primary_ip)
-            ip_blocked_until[primary_ip] = now + duration
+        elif ip_failed_attempts[identifier] >= SESSION_MAX_ATTEMPTS:
+            duration = next_block_duration(identifier)
+            ip_blocked_until[identifier] = now + duration
             details = f"Invalid admin password. IP blocked for {_minutes(duration)} minutes"
         else:
             details = "Invalid admin password"
@@ -1516,6 +1606,7 @@ def admin_logout():
     """Logout admin user"""
     if not _check_admin_csrf():
         return jsonify({"error": "Invalid CSRF token"}), 403
+    _revoke_admin_session()
     _clear_admin_session()
     session.permanent = False
     return jsonify({"status": "success", "message": "Logged out successfully"})
@@ -1674,12 +1765,13 @@ def report_problem():
         return jsonify({"error": "Message too long (max 500 characters)"}), 400
 
     ip = request.remote_addr or "unknown"
+    client_key = rate_limit_key(ip)
     now = get_current_time()
     cutoff = now - REPORT_WINDOW
-    _report_timestamps[ip] = [t for t in _report_timestamps[ip] if t > cutoff]
-    if len(_report_timestamps[ip]) >= REPORT_LIMIT:
+    _report_timestamps[client_key] = [t for t in _report_timestamps[client_key] if t > cutoff]
+    if len(_report_timestamps[client_key]) >= REPORT_LIMIT:
         return jsonify({"error": "Too many reports — please wait before sending another"}), 429
-    _report_timestamps[ip].append(now)
+    _report_timestamps[client_key].append(now)
 
     try:
         resp = requests.post(
@@ -1713,16 +1805,33 @@ def auth_status():
     )
 
 
+def _log_files():
+    """The audit log and its rotated copies that exist, oldest first."""
+    rotated = [f"{log_path}.{n}" for n in range(_attempt_handler.backupCount, 0, -1)]
+    current = [log_path] if os.path.exists(log_path) else []
+    return [path for path in rotated if os.path.isfile(path)] + current
+
+
 def _load_log_entries():
-    """Parsed and classified audit-log entries (see log_events.py). Empty if there is no log yet."""
-    if not os.path.exists(log_path):
-        return []
+    """Parsed and classified audit-log entries, oldest first, including the rotated files (see
+    log_events.py). Empty if there is no log yet."""
+    lines = []
+    # Under the handler lock, so a rotation halfway through can't skip or repeat a file.
+    _attempt_handler.acquire()
     try:
-        with open(log_path, "r", encoding="utf-8") as f:
-            return read_entries(f)
-    except OSError as e:
-        logger.error(f"Error reading log file: {e}")
-        return []
+        for path in _log_files():
+            try:
+                with open(path, "r", encoding="utf-8") as f:
+                    lines += f.readlines()
+            except OSError as e:
+                logger.error(f"Error reading log file: {e}")
+    finally:
+        _attempt_handler.release()
+    return read_entries(lines)
+
+
+# The dashboard renders every row it gets, so send only the newest ones. Statistics use all entries.
+MAX_LOG_ROWS = 5000
 
 
 @app.route("/admin/logs")
@@ -1731,7 +1840,7 @@ def admin_logs():
     if not _require_admin_authenticated():
         return jsonify({"error": "Authentication required"}), 401
     try:
-        return jsonify({"logs": _load_log_entries()})
+        return jsonify({"logs": _load_log_entries()[-MAX_LOG_ROWS:]})
     except Exception as e:
         logger.error(f"Exception in admin_logs: {e}")
         return jsonify({"error": "Failed to load logs"}), 500
@@ -1747,6 +1856,34 @@ def admin_stats():
     except Exception as e:
         logger.error(f"Exception in admin_stats: {e}")
         return jsonify({"error": "Failed to compute statistics"}), 500
+
+
+def _drop_test_entries(path):
+    """Rewrite one log file without its TEST MODE entries. Returns (removed, kept). The caller holds
+    the handler lock."""
+    with open(path, "r", encoding="utf-8") as f:
+        lines = f.readlines()
+    filtered = []
+    for line in lines:
+        try:
+            json_start = line.find("{")
+            obj = json.loads(line[json_start:] if json_start != -1 else line)
+            if "TEST MODE" in str(obj.get("details", "")):
+                continue
+        except Exception:  # nosec B110 - keep a line we can't parse
+            pass
+        filtered.append(line)
+    removed = len(lines) - len(filtered)
+    if removed:
+        fd, tmp_path = tempfile.mkstemp(prefix="log.", suffix=".tmp", dir=os.path.dirname(path) or None)
+        try:
+            with os.fdopen(fd, "w", encoding="utf-8") as tmp:
+                tmp.writelines(filtered)
+            os.replace(tmp_path, path)
+        except Exception:
+            os.unlink(tmp_path)
+            raise
+    return removed, len(filtered)
 
 
 @app.route("/admin/logs/clear", methods=["POST"])
@@ -1768,9 +1905,12 @@ def admin_logs_clear():
         kept = 0
         if mode == "all":
             # Truncate in place under the handler lock. The handler's stream is O_APPEND, so its
-            # next write lands at the new end of file.
+            # next write lands at the new end of file. Rotated copies are deleted.
             _attempt_handler.acquire()
             try:
+                for path in _log_files():
+                    if path != log_path:
+                        os.remove(path)
                 with open(log_path, "w", encoding="utf-8"):
                     pass
             except FileNotFoundError:
@@ -1786,45 +1926,13 @@ def admin_logs_clear():
             # emit() reopens log_path.
             _attempt_handler.acquire()
             try:
-                # Filter out lines that look like TEST MODE entries
-                lines = []
-                try:
-                    with open(log_path, "r", encoding="utf-8") as f:
-                        lines = f.readlines()
-                except FileNotFoundError:
-                    lines = []
-
-                filtered = []
-                for line in lines:
-                    try:
-                        json_start = line.find("{")
-                        candidate = line[json_start:] if json_start != -1 else line
-                        obj = json.loads(candidate)
-                        details = str(obj.get("details", ""))
-                        # Remove entries that explicitly contain TEST MODE in details
-                        if "TEST MODE" in details:
-                            removed += 1
-                            continue
-                        filtered.append(line)
-                    except Exception:
-                        # If unparsable, keep line
-                        filtered.append(line)
-                kept = len(filtered)
-
-                fd, tmp_path = tempfile.mkstemp(prefix="log.", suffix=".txt", dir=os.path.dirname(log_path) or None)
-                try:
-                    with os.fdopen(fd, "w", encoding="utf-8") as tmp:
-                        tmp.writelines(filtered)
-                    os.replace(tmp_path, log_path)
-                    if _attempt_handler.stream:
-                        _attempt_handler.stream.close()
-                        _attempt_handler.stream = None
-                finally:
-                    try:
-                        if os.path.exists(tmp_path):
-                            os.remove(tmp_path)
-                    except Exception:
-                        logger.exception(f"Failed to remove temporary log file temp_path={tmp_path}")
+                for path in _log_files():
+                    file_removed, file_kept = _drop_test_entries(path)
+                    removed += file_removed
+                    kept += file_kept
+                if _attempt_handler.stream:
+                    _attempt_handler.stream.close()
+                    _attempt_handler.stream = None
             finally:
                 _attempt_handler.release()
         else:
@@ -1850,6 +1958,50 @@ def admin_logs_clear():
 # --- Admin: User Management Endpoints ---
 
 
+# Admin sessions live in signed cookies, so clearing the browser's copy on logout does not stop another
+# copy of the cookie. Logged-out sessions are therefore remembered (as a hash of their random CSRF
+# token, which is unique per login) until they would have expired anyway. Kept in the log directory,
+# the one place that is writable and survives container updates, so a restart doesn't revive them.
+REVOKED_SESSIONS_PATH = os.path.join(log_dir, "revoked_admin_sessions.json")
+_revoked_lock = threading.Lock()
+
+
+def _load_revoked_sessions() -> dict:
+    try:
+        with open(REVOKED_SESSIONS_PATH, "r", encoding="utf-8") as f:
+            return {str(k): float(v) for k, v in json.load(f).items()}
+    except FileNotFoundError:
+        return {}
+    except Exception as e:
+        logger.error(f"Could not read {REVOKED_SESSIONS_PATH}; earlier logouts are forgotten: {e}")
+        return {}
+
+
+_revoked_admin_sessions = _load_revoked_sessions()  # token hash -> epoch seconds after which to forget it
+
+
+def _session_fingerprint():
+    token = session.get("admin_csrf_token")
+    return hashlib.sha256(token.encode("utf-8")).hexdigest() if token else None
+
+
+def _revoke_admin_session():
+    """Make every copy of the visitor's admin cookie invalid, not just the one in this browser."""
+    fingerprint = _session_fingerprint()
+    if not fingerprint or not session.get("admin_authenticated"):
+        return
+    now = time.time()
+    with _revoked_lock:
+        for key in [k for k, until in _revoked_admin_sessions.items() if until < now]:
+            del _revoked_admin_sessions[key]
+        max_age = max(ADMIN_SESSION_MAX_AGE, ADMIN_REMEMBER_MAX_AGE)
+        _revoked_admin_sessions[fingerprint] = now + max_age.total_seconds() + 60
+        try:
+            atomic_write_text(REVOKED_SESSIONS_PATH, json.dumps(_revoked_admin_sessions), backup_dir=log_dir)
+        except OSError as e:
+            logger.error(f"Could not save the admin logout; it only holds until the next restart: {e}")
+
+
 def _clear_admin_session():
     for key in ("admin_authenticated", "admin_login_time", "admin_csrf_token", "admin_user"):
         session.pop(key, None)
@@ -1863,6 +2015,9 @@ def _admin_session_valid() -> bool:
     future-dated login time is treated as expired, and an expired one is cleared.
     """
     if not session.get("admin_authenticated"):
+        return False
+    if _session_fingerprint() in _revoked_admin_sessions:
+        _clear_admin_session()
         return False
     try:
         logged_in = datetime.fromisoformat(session.get("admin_login_time"))
@@ -2068,9 +2223,10 @@ def admin_users_update(username: str):
         return jsonify({"error": "Authentication required"}), 401
     if not _check_admin_csrf():
         return jsonify({"error": "Invalid CSRF token"}), 403
-    if username in user_pins:
-        return jsonify({"error": "Config-defined users cannot be edited via UI"}), 409
     try:
+        # A migrated user whose [pins] entry could not be removed is in both; the store wins.
+        if username in user_pins and not users_store.user_exists(username):
+            return jsonify({"error": "Config-defined users cannot be edited via UI"}), 409
         body = request.get_json(silent=True) or {}
         pin = body.get("pin")
         active = body.get("active")
@@ -2108,9 +2264,22 @@ def admin_users_delete(username: str):
         return jsonify({"error": "Authentication required"}), 401
     if not _check_admin_csrf():
         return jsonify({"error": "Invalid CSRF token"}), 403
-    if username in user_pins:
-        return jsonify({"error": "Config-defined users cannot be deleted via UI"}), 409
     try:
+        if username in user_pins:
+            if not users_store.user_exists(username):
+                return jsonify({"error": "Config-defined users cannot be deleted via UI"}), 409
+            # Migrated, but still listed in config.ini. Deleting only the store record would bring
+            # the old config PIN back to life, so the config entry has to go first.
+            if not _remove_config_pin(username):
+                return (
+                    jsonify(
+                        {
+                            "error": "This user is still in config.ini, which can't be written. "
+                            "Deactivate the user instead, or make config.ini writable"
+                        }
+                    ),
+                    409,
+                )
         users_store.delete_user(username)
         attempt_logger.info(
             json.dumps(
@@ -2129,6 +2298,18 @@ def admin_users_delete(username: str):
     except Exception as e:
         logger.error(f"Error deleting user: {e}")
         return jsonify({"error": "Failed to delete user"}), 500
+
+
+def _remove_config_pin(username: str) -> bool:
+    """Remove a user from config.ini [pins]. False (and nothing changed) if it can't be saved."""
+    try:
+        if config.has_option("pins", username):
+            set_config_option_and_save("pins", username, None)
+    except Exception as e:
+        logger.warning(f"Failed to remove {username} from config.ini: {e}")
+        return False
+    user_pins.pop(username, None)
+    return True
 
 
 @app.route("/admin/users/<username>/migrate", methods=["POST"])
@@ -2177,15 +2358,8 @@ def admin_users_migrate(username: str):
     try:
         users_store.create_user(username, pin_to_use, True)
 
-        # Remove from config.ini after successful migration
-        try:
-            if config.has_option("pins", username):
-                config.remove_option("pins", username)
-                save_config()
-                # Update in-memory user_pins
-                user_pins.pop(username, None)
-        except Exception as config_err:
-            logger.warning(f"Failed to remove {username} from config.ini: {config_err}")
+        # Remove from config.ini after successful migration (best effort: the store takes precedence)
+        _remove_config_pin(username)
 
         attempt_logger.info(
             json.dumps(
@@ -2240,15 +2414,8 @@ def admin_users_migrate_all():
         try:
             users_store.create_user(username, existing_pin, True)
 
-            # Remove from config.ini after successful migration
-            try:
-                if config.has_option("pins", username):
-                    config.remove_option("pins", username)
-                    save_config()
-                    # Update in-memory user_pins
-                    user_pins.pop(username, None)
-            except Exception as config_err:
-                logger.warning(f"Failed to remove {username} from config.ini: {config_err}")
+            # Remove from config.ini after successful migration (best effort: the store takes precedence)
+            _remove_config_pin(username)
 
             attempt_logger.info(
                 json.dumps(
@@ -2280,6 +2447,7 @@ def admin_users_migrate_all():
 @app.route("/oidc/logout")
 def oidc_logout():
     """Logout from OIDC and clear session"""
+    _revoke_admin_session()
     if oauth:
         try:
             # Clear the local session
