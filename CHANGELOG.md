@@ -16,6 +16,7 @@
 - **Enabling OIDC with missing settings logs an error** naming them, instead of silently hiding the SSO button.
 
 ### 🛠️ Technical
+- **Removed an unused 4 MB file (`static/background.jpg`) and resized the app icons** to the 192x192 and 512x512 the manifest declares; both used to point at one 1.1 MB 1024x1024 image. Uploaded and default backgrounds are unaffected.
 - Test tools moved to `requirements-dev.txt`, so they are no longer in the Docker image. Added the MIT `LICENSE` file the README links to.
 
 ## v[1.15.0] - 2026-11-05
