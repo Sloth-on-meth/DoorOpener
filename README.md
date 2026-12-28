@@ -274,9 +274,7 @@ The password was accepted but your browser did not keep the login session. This 
 
 ## Easter Egg
 
-Type `6767` on the keypad and wait 2 seconds to trigger a full-screen 6-7 animation with confetti, an 8-bit fanfare, and haptic feedback.
-
-PINs that start with `6767` still work: keep typing and the animation doesn't play. If someone's PIN is exactly `6767`, they press ✓ (or Enter) before the animation starts.
+Type `6767` on the keypad to trigger a full-screen 6-7 animation with confetti, an 8-bit fanfare, and haptic feedback.
 
 Enable in `config.ini`:
 
