@@ -3,10 +3,12 @@
 ### ⚠️ Upgrade notes
 - **The app refuses to start if `switch_entity` is not a `switch.`, `lock.`, `input_boolean.` or `group.` entity.** Other types never worked: Home Assistant accepted the call and did nothing.
 - **`config.ini` should be mounted writable.** The README example used `:ro`, which makes saving settings from the admin page fail.
+- **Without Docker, `trusted_proxies` now defaults to 0.** If you run `python app.py` behind a reverse proxy, set `trusted_proxies = 1` under `[server]`. If clients connect directly, remove `trusted_proxies = 1` from your `config.ini`: the old example file included it, and it leaves the rate limits open to forged headers. Docker setups don't change.
 - **The `latest` Docker tag now only moves when a release is published.** It used to be rebuilt on every merge to `main`. To keep getting unreleased builds, switch to the new `main` tag.
 
 ### 🔐 Security & Hardening
 - **IPv6 clients are rate-limited per /64 network** instead of per address. One connection has a whole /64, so every guess could come from a fresh address and was never blocked.
+- **Forged `X-Forwarded-For` headers no longer get around the rate limits when running without Docker.** One proxy was trusted by default, so a direct caller could pick a new IP for every PIN guess.
 - **Logging out of the admin page ends that session on the server.** A copied cookie used to keep working for up to 30 days. Logouts are kept in `logs/revoked_admin_sessions.json`.
 
 ### 🐛 Bug Fixes
