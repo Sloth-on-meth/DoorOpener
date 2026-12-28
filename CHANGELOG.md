@@ -7,6 +7,7 @@
 
 ### 🔐 Security & Hardening
 - **IPv6 clients are rate-limited per /64 network** instead of per address. One connection has a whole /64, so every guess could come from a fresh address and was never blocked.
+- **Another site on the same domain can no longer open the door through a visitor's SSO login.** Opening without a PIN now only works from DoorOpener's own page; requests from anywhere else get a `403` and an audit log entry.
 - **Logging out of the admin page ends that session on the server.** A copied cookie used to keep working for up to 30 days. Logouts are kept in `logs/revoked_admin_sessions.json`.
 
 ### 🐛 Bug Fixes
