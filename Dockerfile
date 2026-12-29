@@ -5,6 +5,10 @@ ENV PYTHONDONTWRITEBYTECODE=1 \
     PYTHONUNBUFFERED=1 \
     FLASK_DEBUG=False
 
+# The container is meant to sit behind one reverse proxy (docker-compose publishes the port on
+# localhost only). DOOROPENER_TRUSTED_PROXIES and [server] trusted_proxies both override this.
+ENV DOOROPENER_DEFAULT_TRUSTED_PROXIES=1
+
 # Install minimal tools for user/group management and privilege drop
 RUN apt-get update \
     && apt-get install -y --no-install-recommends gosu passwd ca-certificates curl \

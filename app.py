@@ -171,28 +171,34 @@ config_path = os.path.join(os.path.dirname(__file__), "config.ini")
 config.read(config_path)
 
 
+# Held for a whole change -> save -> (on failure) roll back, so no other request sees or saves a change
+# that is about to be undone.
+_config_lock = threading.RLock()
+
+
 def set_config_option_and_save(section: str, option: str, value) -> None:
     """Set (or, with value=None, remove) one option and persist it.
 
-    If saving fails, the in-memory config is put back as it was before raising. Otherwise the
-    next unrelated save (another setting, a user migration) would silently write a change the
-    admin was told had failed.
+    If saving fails for any reason, the in-memory config is put back as it was before raising.
+    Otherwise the next unrelated save (another setting, a user migration) would silently write a
+    change the admin was told had failed.
     """
-    if not config.has_section(section):
-        config.add_section(section)
-    previous = config.get(section, option, fallback=None)
-    if value is None:
-        config.remove_option(section, option)
-    else:
-        config.set(section, option, value)
-    try:
-        save_config()
-    except OSError:
-        if previous is None:
+    with _config_lock:
+        if not config.has_section(section):
+            config.add_section(section)
+        previous = config.get(section, option, fallback=None)
+        if value is None:
             config.remove_option(section, option)
         else:
-            config.set(section, option, previous)
-        raise
+            config.set(section, option, value)
+        try:
+            save_config()
+        except Exception:
+            if previous is None:
+                config.remove_option(section, option)
+            else:
+                config.set(section, option, previous)
+            raise
 
 
 def save_config() -> None:
@@ -294,13 +300,18 @@ test_mode = config.getboolean("server", "test_mode", fallback=False)
 # Number of reverse proxies in front of the app whose X-Forwarded-* headers we trust. Every rate
 # limit keys on the client IP, so trusting more hops than actually exist lets any caller who can
 # reach the port directly pick their own IP via a forged X-Forwarded-For. 0 = no proxy (use the
-# socket address). Default 1 matches a single reverse proxy such as Traefik/nginx/Caddy.
+# socket address) and is the default, because the app itself listens on all interfaces. The Docker
+# image sets DOOROPENER_DEFAULT_TRUSTED_PROXIES=1: its port is meant to be reached through a single
+# reverse proxy such as Traefik/nginx/Caddy. It is only a default, so config.ini still overrides it.
 # Select the source first and parse only that value, so a bad INI entry can't break startup when
 # the environment override is valid.
 _env_proxies = os.environ.get("DOOROPENER_TRUSTED_PROXIES")
-TRUSTED_PROXIES = (
-    int(_env_proxies) if _env_proxies is not None else config.getint("server", "trusted_proxies", fallback=1)
-)
+if _env_proxies is not None:
+    TRUSTED_PROXIES = int(_env_proxies)
+else:
+    TRUSTED_PROXIES = config.getint(
+        "server", "trusted_proxies", fallback=int(os.environ.get("DOOROPENER_DEFAULT_TRUSTED_PROXIES", "0"))
+    )
 if TRUSTED_PROXIES > 0:
     app.wsgi_app = ProxyFix(app.wsgi_app, x_for=TRUSTED_PROXIES, x_proto=TRUSTED_PROXIES, x_host=TRUSTED_PROXIES)
 if test_mode:
@@ -2318,14 +2329,15 @@ def admin_users_delete(username: str):
 
 def _remove_config_pin(username: str) -> bool:
     """Remove a user from config.ini [pins]. False (and nothing changed) if it can't be saved."""
-    try:
-        if config.has_option("pins", username):
-            set_config_option_and_save("pins", username, None)
-    except Exception as e:
-        logger.warning(f"Failed to remove {username} from config.ini: {e}")
-        return False
-    user_pins.pop(username, None)
-    return True
+    with _config_lock:
+        try:
+            if config.has_option("pins", username):
+                set_config_option_and_save("pins", username, None)
+        except Exception as e:
+            logger.warning(f"Failed to remove {username} from config.ini: {e}")
+            return False
+        user_pins.pop(username, None)
+        return True
 
 
 @app.route("/admin/users/<username>/migrate", methods=["POST"])
