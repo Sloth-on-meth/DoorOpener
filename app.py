@@ -6,6 +6,7 @@ A secure Flask web app to open a door via Home Assistant API, with visual keypad
 enhanced multi-layer security, timezone support, and comprehensive brute force protection.
 """
 
+import functools
 import hashlib
 import hmac
 import ipaddress
@@ -293,14 +294,20 @@ def verify_admin_password(candidate: str) -> bool:
     return hmac.compare_digest(candidate.encode("utf-8"), admin_password.encode("utf-8"))
 
 
+@functools.lru_cache(maxsize=4)
+def _derive_password_stamp(password: str, key: bytes) -> str:
+    # scrypt is slow on purpose, and this runs on every admin request: hence the cache.
+    return hashlib.scrypt(password.encode("utf-8"), salt=b"admin-password-stamp:" + key, n=2**14, r=8, p=1).hex()
+
+
 def _admin_password_stamp() -> str:
     """Identifies the configured admin password; stored in admin sessions so changing it ends them.
 
-    Session cookies are signed but readable, so this is keyed with the secret key: a plain hash
-    would let anyone holding a cookie guess the password offline.
+    Session cookies are signed but readable, so this is salted with the secret key and slow to
+    compute: a plain hash would let anyone holding a cookie guess the password offline.
     """
     key = app.secret_key if isinstance(app.secret_key, bytes) else app.secret_key.encode("utf-8")
-    return hmac.new(key, b"admin-password-stamp:" + admin_password.encode("utf-8"), hashlib.sha256).hexdigest()
+    return _derive_password_stamp(admin_password, key)
 
 
 # Server Configuration
