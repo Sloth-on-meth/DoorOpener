@@ -237,6 +237,7 @@ client_secret = your_client_secret
 redirect_uri = https://your.domain/oidc/callback
 
 # SSO users in this group are logged in to the admin dashboard.
+# If user_group is set, admins must be in that group too
 # Leave empty = no admin access through SSO; the admin password still works
 admin_group = dooropener-admins
 

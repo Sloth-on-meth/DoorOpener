@@ -75,6 +75,7 @@ client_secret = your_client_secret
 redirect_uri = http://localhost:6532/oidc/callback
 
 # Optional: SSO users in this Authentik group are logged in to the admin dashboard
+# If user_group is set, admins must be in that group too
 # Leave empty to give no SSO user admin access (the admin password still works)
 admin_group = dooropener-admins
 
