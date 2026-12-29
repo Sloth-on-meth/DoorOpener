@@ -149,9 +149,10 @@ def test_dropping_the_cookie_does_not_avoid_the_ip_block(tablet):
     assert durations == [5, 10, 20]
 
 
-def test_admin_login_gets_fresh_attempts_after_an_ip_block(tablet):
-    """Admin login shares the counters, so a block there must clear them too."""
+def test_admin_login_gets_fresh_attempts_after_a_block(tablet):
+    """Admin login has its own counters. A lockout must clear both, or one typo starts the next one."""
     app = tablet.app
+    ip_key, session_key = app._admin_key("5.5.5.5"), app._admin_key("tablet")
 
     def fail():
         resp = tablet.client.post("/admin/auth", json={"password": "nope"}, headers=HEADERS)
@@ -159,12 +160,9 @@ def test_admin_login_gets_fresh_attempts_after_an_ip_block(tablet):
 
     for _ in range(app.SESSION_MAX_ATTEMPTS):
         fail()
-    assert app.session_blocked_until["tablet"] and app.session_failed_attempts["tablet"] == 0
-    tablet.wait(5)
-    fail()  # the admin limit per IP is as low as the session limit, so this one blocks the IP
-    assert app.ip_blocked_until["5.5.5.5"]
+    assert app.ip_blocked_until[ip_key]
+    assert app.ip_failed_attempts[ip_key] == app.session_failed_attempts[session_key] == 0
     tablet.wait(5)
     fail()
-    now = app.get_current_time()
-    assert app.session_blocked_until["tablet"] < now
-    assert app.ip_blocked_until["5.5.5.5"] < now
+    assert app.ip_blocked_until[ip_key] < app.get_current_time()
+    assert app._active_block(app.session_blocked_until, session_key, app.get_current_time()) is None
