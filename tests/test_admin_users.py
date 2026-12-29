@@ -1,4 +1,5 @@
 import os
+import sys
 import tempfile
 from datetime import datetime, timezone
 from unittest.mock import MagicMock, patch
@@ -42,6 +43,7 @@ def _admin_session(client):
     """Helper to create an authenticated admin session with CSRF token."""
     with client.session_transaction() as s:
         s["admin_authenticated"] = True
+        s["admin_password_stamp"] = sys.modules["app"]._admin_password_stamp()
         s["admin_login_time"] = datetime.now(timezone.utc).isoformat()
         s["admin_csrf_token"] = CSRF_TOKEN
 
