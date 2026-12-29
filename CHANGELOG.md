@@ -29,6 +29,8 @@
 - **An expired admin session goes back to the login page** with a message, instead of showing "No users found" and an empty log.
 - **PINs starting with `6767` can be typed with `67mode` on.** The animation cleared the keypad at the fourth digit; it now plays only after a 2-second pause on exactly `6767`. A PIN that is exactly `6767` needs ✓ or Enter.
 - **One typo after a lockout no longer locks the keypad again for twice as long.** The failure count was only cleared by a correct PIN, so every wrong PIN after the first lockout doubled it (5, 10, 20, 40 minutes). A lockout now clears the count, so one typo afterwards is just a typo. Repeated rounds of wrong PINs still make the lockouts longer.
+- **Saving a setting in the admin page keeps the comments and layout of `config.ini`.** The whole file used to be regenerated without them. Comments that were already lost don't come back.
+- **Notice lines starting with `#` or `;` survive a restart.** They were read back as comments. In `config.ini` such a line is now stored with a backslash in front (`\#`).
 - **Enabling OIDC with missing settings logs an error** naming them, instead of silently hiding the SSO button.
 - **A locked-out admin sees "Too many failed attempts"** on the login page. It said "Invalid admin password" even when the password was right.
 - **The Add User dialog stays open when saving fails**, for example on a PIN that is already in use. It shows the error and keeps what you typed.
