@@ -249,6 +249,8 @@ require_pin_for_oidc = false
 
 When OIDC is enabled, a **Login with SSO** button appears on the keypad. Authenticated users in `user_group` can open the door without a PIN (unless `require_pin_for_oidc = true`). The OIDC flow uses PKCE (`S256`) and validates state and nonce parameters.
 
+Opening without a PIN only works from DoorOpener's own page, so another site on your domain can't use a visitor's login. If it is refused with "it did not come from this site", make sure your reverse proxy passes the original `Host` header (or sets `X-Forwarded-Host`), or that `redirect_uri` has the address visitors use.
+
 > If running behind a reverse proxy over HTTP for local dev, set `SESSION_COOKIE_SECURE=false` so the browser sends the session cookie.
 
 ### Troubleshooting: the admin page reloads and asks for the password again

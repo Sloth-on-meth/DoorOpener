@@ -22,6 +22,7 @@ from collections import defaultdict
 from configparser import ConfigParser
 from datetime import datetime, timedelta, timezone
 from logging.handlers import RotatingFileHandler
+from urllib.parse import urlsplit
 
 import filetype
 import pytz
@@ -159,7 +160,11 @@ _secure_cookie = os.environ.get("SESSION_COOKIE_SECURE", "true").lower() == "tru
 app.config.update(
     SESSION_COOKIE_SECURE=_secure_cookie,  # Only send over HTTPS when true
     SESSION_COOKIE_HTTPONLY=True,  # Prevent XSS access to cookies
-    SESSION_COOKIE_SAMESITE="Lax",  # CSRF protection
+    # Sent to this exact host only; a Domain cookie would also go to every subdomain.
+    SESSION_COOKIE_DOMAIN=None,
+    # Lax keeps other sites out, but not other subdomains of the same site: /open-door checks the origin
+    # itself. Strict would break the redirect back from the SSO provider.
+    SESSION_COOKIE_SAMESITE="Lax",
     PERMANENT_SESSION_LIFETIME=timedelta(days=30),  # Default permanent session duration
 )
 
@@ -460,6 +465,7 @@ _THROTTLED_AUDIT_STATUSES = {
     "IP_BLOCKED",
     "BLOCK_ENFORCED",
     "INVALID_FORMAT",
+    "CROSS_ORIGIN",
     "EXCEPTION",
     "ADMIN_SESSION_BLOCKED",
     "ADMIN_IP_BLOCKED",
@@ -1126,11 +1132,54 @@ def _send_open_command(matched_user, primary_ip, session_id, now, *, via_oidc=Fa
         return jsonify({"status": "error", "message": reason}), 500
 
 
+def _is_same_origin_request():
+    """Whether this request came from DoorOpener's own pages.
+
+    SameSite cookies are still sent by other subdomains of the same site (and other ports on the same
+    host), so a login cookie alone does not show that the visitor meant to open the door.
+    """
+    # Set by the browser and out of reach of page scripts. Compares what the browser sees, so it stays
+    # right behind a proxy that rewrites the Host header. Browsers leave it out over plain HTTP.
+    fetch_site = request.headers.get("Sec-Fetch-Site")
+    if fetch_site:
+        return fetch_site == "same-origin"
+
+    origin = request.headers.get("Origin")
+    if origin:
+        try:
+            origin_host = urlsplit(origin).netloc.lower()
+            own_hosts = {request.host.lower(), urlsplit(oidc_redirect_uri or "").netloc.lower()}
+        except ValueError:
+            return False
+        return bool(origin_host) and origin_host in own_hosts
+
+    # Neither header: not a current browser. Requiring JSON still stops a page elsewhere, since a
+    # browser asks permission (CORS preflight) before sending that cross-origin, and never gets it.
+    return request.is_json
+
+
+def _refuse_cross_origin(primary_ip, session_id, now):
+    """Log and refuse a door request sent by a page that is not ours."""
+    log_attempt(
+        "CROSS_ORIGIN",
+        "Refused a door request sent by another website",
+        primary_ip=primary_ip,
+        session_id=session_id,
+        now=now,
+    )
+    return jsonify({"status": "error", "message": "Request refused: it did not come from this site"}), 403
+
+
 @app.route("/open-door", methods=["POST"])
 def open_door():
     try:
         primary_ip, session_id, identifier = get_client_identifier()
         now = get_current_time()
+
+        # The browser says another site sent this. Refused before anything is counted, so that site
+        # can't use up the visitor's PIN attempts either.
+        if request.headers.get("Sec-Fetch-Site") in ("cross-site", "same-site"):
+            return _refuse_cross_origin(primary_ip, session_id, now)
 
         # Enforce session-based blocking stored in signed cookie (persists across workers)
         sess_block_ts = session.get("blocked_until_ts")
@@ -1228,6 +1277,11 @@ def open_door():
 
         # If no PIN provided but OIDC user is authenticated and allowed, proceed without PIN
         if (not pin_from_request) and oidc_auth and oidc_user_allowed and not require_pin_for_oidc:
+            # Only the login cookie vouches for this request, so it must come from our own page. A PIN
+            # needs no such proof: another site would have to know it.
+            if not _is_same_origin_request():
+                return _refuse_cross_origin(primary_ip, session_id, now)
+
             # Re-check block state right before granting access
             blocked = _enforce_active_block(session_id, identifier, now, primary_ip, oidc_user or "UNKNOWN")
             if blocked is not None:
