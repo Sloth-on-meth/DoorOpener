@@ -4,6 +4,39 @@
     let isAuthenticated = false;
     let csrfToken = '';
 
+    // ====== EXPIRED SESSION ======
+    const SESSION_EXPIRED_KEY = 'adminSessionExpired';
+    let _sessionExpired = false;
+
+    // fetch() for calls that need an admin session. A 401 (session gone) or 403 (security token no longer
+    // valid) means this page is out of date: reload it, so the server shows the login form instead of
+    // the caller rendering the error as an empty list.
+    async function adminFetch(url, options) {
+        const res = await fetch(url, options);
+        if (res.status !== 401 && res.status !== 403) return res;
+        if (!_sessionExpired) {  // several calls can fail at once; reload only once
+            _sessionExpired = true;
+            try { sessionStorage.setItem(SESSION_EXPIRED_KEY, '1'); } catch (_) {}
+            window.location.reload();
+        }
+        return new Promise(() => {});  // the page is going away: never let the caller render the error
+    }
+
+    // After such a reload, say why the page changed.
+    function explainExpiredSession(authenticated) {
+        try {
+            if (!sessionStorage.getItem(SESSION_EXPIRED_KEY)) return;
+            sessionStorage.removeItem(SESSION_EXPIRED_KEY);
+        } catch (_) { return; }
+        if (authenticated) {  // logged in again elsewhere, e.g. in another tab
+            showToast('Your session changed, so the page was reloaded. Please try again.', 'info');
+            return;
+        }
+        const errorDiv = document.getElementById('loginError');
+        errorDiv.textContent = 'Your session has expired. Please log in again.';
+        errorDiv.style.display = 'block';
+    }
+
     // ====== AUTH ======
     async function login() {
         const password = document.getElementById('adminPassword').value;
@@ -69,7 +102,7 @@
 
     async function loadNotice() {
         try {
-            const res = await fetch('/admin/notice', { credentials: 'same-origin', cache: 'no-store' });
+            const res = await adminFetch('/admin/notice', { credentials: 'same-origin', cache: 'no-store' });
             const data = await res.json();
             const text = data.notice || '';
             document.getElementById('noticeText').value = text;
@@ -79,7 +112,7 @@
 
     async function loadTestMode() {
         try {
-            const res = await fetch('/admin/test-mode', { credentials: 'same-origin', cache: 'no-store' });
+            const res = await adminFetch('/admin/test-mode', { credentials: 'same-origin', cache: 'no-store' });
             const data = await res.json();
             setTestModeUI(data.test_mode);
         } catch (_) {}
@@ -109,7 +142,7 @@
         const enabled = this.checked;
         const statusEl = document.getElementById('testModeStatus');
         try {
-            const res = await fetch('/admin/test-mode', {
+            const res = await adminFetch('/admin/test-mode', {
                 method: 'POST',
                 credentials: 'same-origin',
                 headers: { 'Content-Type': 'application/json', 'X-CSRF-Token': csrfToken },
@@ -141,7 +174,7 @@
         const text = document.getElementById('noticeText').value.trim();
         const statusEl = document.getElementById('noticeStatus');
         try {
-            const res = await fetch('/admin/notice', {
+            const res = await adminFetch('/admin/notice', {
                 method: 'POST',
                 credentials: 'same-origin',
                 headers: { 'Content-Type': 'application/json', 'X-CSRF-Token': csrfToken },
@@ -198,7 +231,7 @@
         formData.append('file', file);
         btnUploadBg.disabled = true;
         try {
-            const res = await fetch('/admin/background', {
+            const res = await adminFetch('/admin/background', {
                 method: 'POST',
                 credentials: 'same-origin',
                 headers: { 'X-CSRF-Token': csrfToken },
@@ -221,7 +254,7 @@
     btnResetBg.addEventListener('click', async function() {
         if (!(await confirmDialog('Reset background', 'Reset background to the original default image?'))) return;
         try {
-            const res = await fetch('/admin/background', {
+            const res = await adminFetch('/admin/background', {
                 method: 'DELETE',
                 credentials: 'same-origin',
                 headers: { 'X-CSRF-Token': csrfToken }
@@ -252,9 +285,11 @@
             const data = await res.json();
             if (data.authenticated) {
                 if (data.csrf_token) csrfToken = data.csrf_token;
+                explainExpiredSession(true);
                 await showDashboard();
             } else {
                 showLogin();
+                explainExpiredSession(false);
             }
         } catch (e) {
             showLogin();
@@ -329,7 +364,7 @@
         if (!isAuthenticated || _loading) return;
         _loading = true;
         try {
-            const res = await fetch('/admin/logs', { credentials: 'same-origin', cache: 'no-store' });
+            const res = await adminFetch('/admin/logs', { credentials: 'same-origin', cache: 'no-store' });
             const data = await res.json();
             allLogs = data.logs || [];
             populateUserFilter();
@@ -352,7 +387,7 @@
         if (_statsLoading) { _statsAgain = true; return; }  // re-run afterwards so a refresh is never dropped
         _statsLoading = true;
         try {
-            const res = await fetch('/admin/stats', { credentials: 'same-origin', cache: 'no-store' });
+            const res = await adminFetch('/admin/stats', { credentials: 'same-origin', cache: 'no-store' });
             if (!res.ok) throw new Error('stats ' + res.status);
             AdminStats.render(await res.json());
         } catch (e) {
@@ -400,7 +435,7 @@
     // ====== USERS ======
     async function loadUsers() {
         try {
-            const res = await fetch('/admin/users', { credentials: 'same-origin', cache: 'no-store' });
+            const res = await adminFetch('/admin/users', { credentials: 'same-origin', cache: 'no-store' });
             const data = await res.json();
             allUsers = data.users || [];
             renderUsers(allUsers);
@@ -722,7 +757,7 @@
         // Block saving while a PIN is on its way, so what is saved is what the admin is looking at.
         if (confirmBtn) confirmBtn.disabled = true;
         try {
-            const res = await fetch('/admin/generate-pin?length=' + encodeURIComponent(length), {
+            const res = await adminFetch('/admin/generate-pin?length=' + encodeURIComponent(length), {
                 credentials: 'same-origin',
                 cache: 'no-store'
             });
@@ -759,22 +794,32 @@
             </div>
             <div id="um_pin_hint" class="modal-hint"></div>
         `, async card => {
+            const generateBtn = card.querySelector('#um_generate');
+            // Still saving: a second click on Confirm must not send the same user twice.
+            if (generateBtn.disabled) throw new Error();
             const username = card.querySelector('#um_username').value.trim();
             const pin = card.querySelector('#um_pin').value.trim();
             if (!username) { modalError(card, 'Username required'); throw new Error(); }
             if (!/^[-_.A-Za-z0-9]{1,32}$/.test(username)) { modalError(card, 'Invalid username'); throw new Error(); }
             if (!/^\d{4,8}$/.test(pin)) { modalError(card, 'PIN must be 4-8 digits'); throw new Error(); }
             // No new PIN while the one being saved is in flight.
-            const generateBtn = card.querySelector('#um_generate');
             generateBtn.disabled = true;
-            try { await addUser(username, pin); } finally { generateBtn.disabled = false; }
+            modalError(card, '');
+            let error;
+            try { error = await addUser(username, pin); } finally { generateBtn.disabled = false; }
+            if (error) {
+                // Closed while saving: the dialog can't show the error any more.
+                if (card.isConnected) modalError(card, error); else showToast(error, 'error');
+                throw new Error(); // keeps the dialog open with what was typed
+            }
         });
         card.querySelector('#um_generate').addEventListener('click', () => fillGeneratedPin(card));
     }
 
+    // Returns the error message to show, or '' when the user was created.
     async function addUser(username, pin) {
         try {
-            const res = await fetch('/admin/users', {
+            const res = await adminFetch('/admin/users', {
                 method: 'POST',
                 headers: { 'Content-Type': 'application/json', 'X-CSRF-Token': csrfToken },
                 credentials: 'same-origin',
@@ -783,11 +828,12 @@
             });
             if (!res.ok) {
                 const err = await res.json().catch(() => ({}));
-                showToast('Create failed: ' + (err.error || res.status), 'error'); return;
+                return 'Create failed: ' + (err.error || res.status);
             }
-            showToast('User created', 'success');
-            await loadUsers();
-        } catch(e) { showToast('Create failed', 'error'); }
+        } catch(e) { return 'Create failed'; }
+        showToast('User created', 'success');
+        await loadUsers();
+        return '';
     }
 
     function openEditUser(username) {
@@ -820,7 +866,7 @@
         try {
             const body = {};
             if (pin !== undefined) body.pin = pin;
-            const res = await fetch('/admin/users/' + encodeURIComponent(username), {
+            const res = await adminFetch('/admin/users/' + encodeURIComponent(username), {
                 method: 'PUT',
                 headers: { 'Content-Type': 'application/json', 'X-CSRF-Token': csrfToken },
                 credentials: 'same-origin',
@@ -838,7 +884,7 @@
 
     async function toggleActive(username, active) {
         try {
-            const res = await fetch('/admin/users/' + encodeURIComponent(username), {
+            const res = await adminFetch('/admin/users/' + encodeURIComponent(username), {
                 method: 'PUT',
                 headers: { 'Content-Type': 'application/json', 'X-CSRF-Token': csrfToken },
                 credentials: 'same-origin',
@@ -865,7 +911,7 @@
 
     async function _doDeleteUser(username) {
         try {
-            const res = await fetch('/admin/users/' + encodeURIComponent(username), {
+            const res = await adminFetch('/admin/users/' + encodeURIComponent(username), {
                 method: 'DELETE',
                 headers: { 'X-CSRF-Token': csrfToken },
                 credentials: 'same-origin',
@@ -892,7 +938,7 @@
     async function migrateAll(btnId) {
         try {
             const restore = setButtonBusy(btnId, 'Migrating…');
-            const res = await fetch('/admin/users/migrate-all', {
+            const res = await adminFetch('/admin/users/migrate-all', {
                 method: 'POST',
                 headers: { 'X-CSRF-Token': csrfToken },
                 credentials: 'same-origin',
@@ -923,7 +969,7 @@
     async function clearLogs(mode, btnId) {
         try {
             const restore = setButtonBusy(btnId, 'Clearing…');
-            const res = await fetch('/admin/logs/clear', {
+            const res = await adminFetch('/admin/logs/clear', {
                 method: 'POST',
                 headers: { 'Content-Type': 'application/json', 'X-CSRF-Token': csrfToken },
                 credentials: 'same-origin',

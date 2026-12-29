@@ -153,6 +153,40 @@ def test_copied_admin_cookie_stops_working_after_logout(env, how):
     assert use_copy() == 401
 
 
+@pytest.mark.parametrize("remember_me", [False, True])
+def test_changing_the_admin_password_ends_existing_admin_sessions(env, remember_me):
+    client = env.app.app.test_client()
+    client.post("/admin/auth", json={"password": "testpass", "remember_me": remember_me})
+    assert client.get("/admin/users").status_code == 200
+
+    env.mp.setattr(env.app, "admin_password", "a-new-password")
+    assert client.get("/admin/users").status_code == 401
+    assert client.get("/admin/check-auth").get_json()["authenticated"] is False
+    # Ended for good: putting the old password back does not revive the browser's session.
+    env.mp.setattr(env.app, "admin_password", "testpass")
+    assert client.get("/admin/users").status_code == 401
+
+    env.mp.setattr(env.app, "admin_password", "a-new-password")
+    assert client.post("/admin/auth", json={"password": "a-new-password"}).status_code == 200
+    assert client.get("/admin/users").status_code == 200
+
+
+def test_password_stamp_depends_on_the_password_and_the_secret_key(env):
+    # Same inputs give the same stamp, so a restart keeps admins logged in.
+    stamp = env.app._derive_password_stamp
+    first = stamp("pw", b"key")
+    stamp.cache_clear()
+    assert stamp("pw", b"key") == first
+    assert len({first, stamp("other", b"key"), stamp("pw", b"other")}) == 3
+
+
+def test_admin_session_without_a_password_stamp_is_rejected(env):
+    # Cookies issued before the stamp existed can't be tied to the current password.
+    with env.client.session_transaction() as s:
+        del s["admin_password_stamp"]
+    assert env.client.get("/admin/users").status_code == 401
+
+
 def test_unreadable_revocation_file_does_not_break_startup(env):
     (env.tmp / "revoked.json").write_text("not json")
     assert env.app._load_revoked_sessions() == {}

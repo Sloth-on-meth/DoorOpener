@@ -6,9 +6,9 @@ A secure Flask web app to open a door via Home Assistant API, with visual keypad
 enhanced multi-layer security, timezone support, and comprehensive brute force protection.
 """
 
+import functools
 import hashlib
 import hmac
-import io
 import ipaddress
 import json
 import logging
@@ -22,6 +22,7 @@ from collections import defaultdict
 from configparser import ConfigParser
 from datetime import datetime, timedelta, timezone
 from logging.handlers import RotatingFileHandler
+from urllib.parse import urlsplit
 
 import filetype
 import pytz
@@ -44,6 +45,7 @@ from werkzeug.exceptions import HTTPException, RequestEntityTooLarge
 from werkzeug.middleware.proxy_fix import ProxyFix
 from werkzeug.security import check_password_hash
 
+import config_file
 from atomic_io import atomic_write_text
 from log_events import compute_stats, read_entries
 from users_store import UsersStore, is_valid_pin, pins_equal
@@ -159,7 +161,11 @@ _secure_cookie = os.environ.get("SESSION_COOKIE_SECURE", "true").lower() == "tru
 app.config.update(
     SESSION_COOKIE_SECURE=_secure_cookie,  # Only send over HTTPS when true
     SESSION_COOKIE_HTTPONLY=True,  # Prevent XSS access to cookies
-    SESSION_COOKIE_SAMESITE="Lax",  # CSRF protection
+    # Sent to this exact host only; a Domain cookie would also go to every subdomain.
+    SESSION_COOKIE_DOMAIN=None,
+    # Lax keeps other sites out, but not other subdomains of the same site: /open-door checks the origin
+    # itself. Strict would break the redirect back from the SSO provider.
+    SESSION_COOKIE_SAMESITE="Lax",
     PERMANENT_SESSION_LIFETIME=timedelta(days=30),  # Default permanent session duration
 )
 
@@ -169,6 +175,7 @@ app.config.update(
 config = ConfigParser(interpolation=None)
 config_path = os.path.join(os.path.dirname(__file__), "config.ini")
 config.read(config_path)
+config_file.unescape_values(config)
 
 
 # Held for a whole change -> save -> (on failure) roll back, so no other request sees or saves a change
@@ -204,12 +211,16 @@ def set_config_option_and_save(section: str, option: str, value) -> None:
 def save_config() -> None:
     """Persist the current in-memory config to disk without risking a truncated file.
 
+    Only the lines of changed values are rewritten, so comments and layout stay as they are.
     config.ini holds the HA token and admin password, so a crash mid-write must not corrupt it.
     Note: If config.ini is mounted read-only, this will raise a PermissionError or OSError.
     """
-    buf = io.StringIO()
-    config.write(buf)
-    atomic_write_text(config_path, buf.getvalue(), backup_dir=log_dir)
+    try:
+        with open(config_path, encoding="utf-8", newline="") as f:  # newline="": keep the line endings
+            current = f.read()
+    except (FileNotFoundError, UnicodeDecodeError):
+        current = ""
+    atomic_write_text(config_path, config_file.render(current, config), backup_dir=log_dir)
 
 
 # If no env secret key was provided, allow overriding the temporary random with config.ini
@@ -281,6 +292,22 @@ def verify_admin_password(candidate: str) -> bool:
     if admin_password.startswith(_HASH_PREFIXES):
         return check_password_hash(admin_password, candidate)
     return hmac.compare_digest(candidate.encode("utf-8"), admin_password.encode("utf-8"))
+
+
+@functools.lru_cache(maxsize=4)
+def _derive_password_stamp(password: str, key: bytes) -> str:
+    # scrypt is slow on purpose, and this runs on every admin request: hence the cache.
+    return hashlib.scrypt(password.encode("utf-8"), salt=b"admin-password-stamp:" + key, n=2**14, r=8, p=1).hex()
+
+
+def _admin_password_stamp() -> str:
+    """Identifies the configured admin password; stored in admin sessions so changing it ends them.
+
+    Session cookies are signed but readable, so this is salted with the secret key and slow to
+    compute: a plain hash would let anyone holding a cookie guess the password offline.
+    """
+    key = app.secret_key if isinstance(app.secret_key, bytes) else app.secret_key.encode("utf-8")
+    return _derive_password_stamp(admin_password, key)
 
 
 # Server Configuration
@@ -428,10 +455,15 @@ global_last_reset = get_current_time()
 block_strikes = defaultdict(int)
 MAX_BLOCK_TIME = timedelta(hours=24)
 
-# Per-client last-seen times (monotonic seconds) so idle rate-limit state can be
-# evicted. Without this, the dicts above grow unbounded as distinct IPs/sessions
-# accumulate keys that are never removed — a slow memory-exhaustion vector.
-_rate_limit_last_seen: dict[str, float] = {}
+# Last-seen times (monotonic seconds, oldest first) of the addresses and sessions the dicts above hold
+# state for. Only a failed attempt adds an entry: a client that drops its cookies gets a new session ID on
+# every request, so storing something per request would let it fill the memory. Idle entries are swept,
+# and MAX_TRACKED_CLIENTS caps each dict. The caps are separate so that a flood of new sessions can't
+# push out the block on the address it comes from.
+_rate_limit_last_seen: dict[str, float] = {}  # by address
+_session_last_seen: dict[str, float] = {}  # by session ID
+_rate_limit_lock = threading.RLock()
+MAX_TRACKED_CLIENTS = 10_000
 _last_cleanup_mono = time.monotonic()
 RATE_LIMIT_CLEANUP_INTERVAL = 300  # seconds between sweeps
 
@@ -445,6 +477,7 @@ _THROTTLED_AUDIT_STATUSES = {
     "IP_BLOCKED",
     "BLOCK_ENFORCED",
     "INVALID_FORMAT",
+    "CROSS_ORIGIN",
     "EXCEPTION",
     "ADMIN_SESSION_BLOCKED",
     "ADMIN_IP_BLOCKED",
@@ -588,13 +621,71 @@ def get_client_identifier():
     # Accept-Language): rotating them would hand an attacker a fresh failure counter per request.
     identifier = rate_limit_key(primary_ip)
 
-    # Record activity so idle rate-limit state for these keys can be evicted later.
-    now_mono = time.monotonic()
-    for key in (session_id, identifier):
-        if key:
-            _rate_limit_last_seen[key] = now_mono
+    # Keep the state of a client that is still active, but never create any here: see
+    # _rate_limit_last_seen.
+    with _rate_limit_lock:
+        for seen, key in ((_rate_limit_last_seen, identifier), (_session_last_seen, session_id)):
+            if key in seen:
+                _mark_seen(seen, key)
 
     return primary_ip, session_id, identifier
+
+
+def _admin_key(key):
+    """The key admin logins are counted under. Separate from the door's: opening the door clears the
+    door counters, so sharing them would give anyone with a PIN unlimited admin password guesses."""
+    return f"admin:{key}"
+
+
+def _mark_seen(seen, key):
+    """Move `key` to the newest end of `seen`."""
+    seen.pop(key, None)
+    seen[key] = time.monotonic()
+
+
+def _active_block(blocked_until, key, now):
+    """When the block on `key` ends, or None if it isn't blocked. Reading never adds an entry."""
+    until = blocked_until.get(key)
+    return until if until and now < until else None
+
+
+def _forget_client(key):
+    """Drop all rate-limit state stored under `key` (an address or a session ID)."""
+    with _rate_limit_lock:
+        for state in (
+            _rate_limit_last_seen,
+            _session_last_seen,
+            ip_failed_attempts,
+            session_failed_attempts,
+            ip_blocked_until,
+            session_blocked_until,
+            block_strikes,
+        ):
+            state.pop(key, None)
+
+
+def record_client_failure(identifier, session_id):
+    """Count one failed attempt against the address and the session."""
+    with _rate_limit_lock:
+        ip_failed_attempts[identifier] += 1
+        session_failed_attempts[session_id] += 1
+        _mark_seen(_rate_limit_last_seen, identifier)
+        _mark_seen(_session_last_seen, session_id)
+        _enforce_client_cap(_rate_limit_last_seen, ip_blocked_until)
+        _enforce_client_cap(_session_last_seen, session_blocked_until)
+
+
+def _enforce_client_cap(seen, blocked_until):
+    """Once `seen` is over MAX_TRACKED_CLIENTS, forget a tenth of its clients, so that the scan isn't
+    repeated on every request. The longest idle go first, and blocked ones only if nothing else is left."""
+    if len(seen) <= MAX_TRACKED_CLIENTS:
+        return
+    now = get_current_time()
+    # The newest is the client that just failed: its block is set after this, so it must stay.
+    # sorted() is stable, so each group stays oldest first.
+    candidates = sorted(list(seen)[:-1], key=lambda key: _active_block(blocked_until, key, now) is not None)
+    for key in candidates[: len(seen) - MAX_TRACKED_CLIENTS * 9 // 10]:
+        _forget_client(key)
 
 
 def _cleanup_rate_limit_state():
@@ -616,19 +707,15 @@ def _cleanup_rate_limit_state():
     ttl_seconds = max(BLOCK_TIME.total_seconds(), MAX_BLOCK_TIME.total_seconds(), 3600) + 600
     cutoff = now_mono - ttl_seconds
 
-    stale_keys = [k for k, seen in _rate_limit_last_seen.items() if seen < cutoff]
-    for k in stale_keys:
-        _rate_limit_last_seen.pop(k, None)
-        ip_failed_attempts.pop(k, None)
-        session_failed_attempts.pop(k, None)
-        ip_blocked_until.pop(k, None)
-        session_blocked_until.pop(k, None)
-        block_strikes.pop(k, None)
+    with _rate_limit_lock:
+        for last_seen in (_rate_limit_last_seen, _session_last_seen):
+            for k in [k for k, seen in last_seen.items() if seen < cutoff]:
+                _forget_client(k)
 
     # Always drop already-expired block timestamps, even for recently-seen keys.
     for blocked in (ip_blocked_until, session_blocked_until):
-        for k in [k for k, v in blocked.items() if v is not None and v < now]:
-            del blocked[k]
+        for k in [k for k, v in list(blocked.items()) if v is not None and v < now]:
+            blocked.pop(k, None)
 
     # Forget clients whose repeated audit entries have long stopped.
     with _audit_repeats_lock:
@@ -664,13 +751,15 @@ def add_security_headers(response):
     response.headers["Cross-Origin-Opener-Policy"] = "same-origin"
 
     nonce = getattr(g, "csp_nonce", "")
+    # Only the admin page checks GitHub for a newer release
+    connect_src = "'self' https://api.github.com" if request.path == "/admin" else "'self'"
     response.headers["Content-Security-Policy"] = (
         "default-src 'self'; "
         f"script-src 'self' 'nonce-{nonce}'; "
         f"style-src 'self' 'nonce-{nonce}'; "
         "img-src 'self' data:; "
         "font-src 'self'; "
-        "connect-src 'self' https://api.github.com; "
+        f"connect-src {connect_src}; "
         "object-src 'none'; base-uri 'none'; frame-ancestors 'none'"
     )
 
@@ -727,12 +816,19 @@ def record_global_failure(primary_ip=None, session_id=None, now=None):
         )
         _notify_admin(
             "DoorOpener: possible brute force",
-            f"{MAX_GLOBAL_ATTEMPTS_PER_HOUR} failed PIN attempts in the last hour (latest from {primary_ip}).",
+            f"{MAX_GLOBAL_ATTEMPTS_PER_HOUR} failed PIN or admin login attempts in the last hour "
+            f"(latest from {primary_ip}).",
         )
 
 
 def next_block_duration(key):
-    """Block length for `key`: BLOCK_TIME doubled per previous consecutive block, capped at 24h."""
+    """Block length for `key`: BLOCK_TIME doubled per previous consecutive block, capped at 24h.
+
+    Callers also clear the failure counter, so the client starts with a fresh set of attempts once
+    the block ends instead of being blocked again, for twice as long, by a single typo.
+    A session block must not clear the IP counter: a client that drops its cookie after every
+    session block would then never reach the IP limit. An IP block clears both.
+    """
     strikes = block_strikes[key]
     block_strikes[key] = strikes + 1
     return min(BLOCK_TIME * (2 ** min(strikes, 10)), MAX_BLOCK_TIME)
@@ -769,6 +865,47 @@ def handle_request_too_large(_err):
     return jsonify({"status": "error", "message": "Request body too large"}), 413
 
 
+class InvalidInput(ValueError):
+    """A JSON request field has the wrong type. The message is shown to the client."""
+
+
+@app.errorhandler(InvalidInput)
+def handle_invalid_input(err):
+    return jsonify({"status": "error", "error": str(err), "message": str(err)}), 400
+
+
+def _json_object(silent=True) -> dict:
+    """The request body as a dict. A missing or unparseable body counts as empty, unless silent is
+    False: then Flask answers 400 or 415."""
+    body = request.get_json(silent=silent)
+    if body is None:
+        return {}
+    if not isinstance(body, dict):
+        raise InvalidInput("Request body must be a JSON object")
+    return body
+
+
+def _string_field(body: dict, name: str, default=None):
+    """body[name], or default when it is absent or null."""
+    value = body.get(name)
+    if value is None:
+        return default
+    if not isinstance(value, str):
+        raise InvalidInput(f"{name} must be a string")
+    return value
+
+
+def _bool_field(body: dict, name: str, default=None):
+    """body[name], or default when it is absent. Only JSON true and false are accepted:
+    bool("false") is True, which would do the opposite of what was asked."""
+    if name not in body:
+        return default
+    value = body[name]
+    if not isinstance(value, bool):
+        raise InvalidInput(f"{name} must be true or false")
+    return value
+
+
 @app.before_request
 def set_csp_nonce():
     g.csp_nonce = secrets.token_hex(16)
@@ -791,7 +928,6 @@ def index():
         oidc_enabled=bool(oauth),
         require_pin_for_oidc=require_pin_for_oidc,
         easter_egg_enabled=easter_egg_enabled,
-        app_version=APP_VERSION,
         csp_nonce=g.csp_nonce,
         page_title=page_title,
         notice=notice,
@@ -948,20 +1084,12 @@ def _entity_not_reacting(response):
 def _enforce_active_block(session_id, identifier, now, primary_ip, user):
     """If the session or IP is currently blocked, log it and return a (response, 429)
     tuple; otherwise return None. Shared by the PIN and OIDC success paths."""
-    sess_blocked = session_blocked_until[session_id] and now < session_blocked_until[session_id]
-    ip_blocked = ip_blocked_until[identifier] and now < ip_blocked_until[identifier]
-    if not (sess_blocked or ip_blocked):
+    blocks = (_active_block(session_blocked_until, session_id, now), _active_block(ip_blocked_until, identifier, now))
+    if not any(blocks):
         return None
 
-    remaining = 0
-    blocked_until_ts = None
-    if sess_blocked:
-        remaining = max(remaining, int((session_blocked_until[session_id] - now).total_seconds()))
-        blocked_until_ts = session_blocked_until[session_id].timestamp()
-    if ip_blocked:
-        remaining = max(remaining, int((ip_blocked_until[identifier] - now).total_seconds()))
-        ts = ip_blocked_until[identifier].timestamp()
-        blocked_until_ts = max(blocked_until_ts or ts, ts)
+    blocked_until = max(filter(None, blocks))
+    remaining = int((blocked_until - now).total_seconds())
 
     log_attempt(
         "BLOCK_ENFORCED",
@@ -976,7 +1104,7 @@ def _enforce_active_block(session_id, identifier, now, primary_ip, user):
             {
                 "status": "error",
                 "message": "Too many failed attempts. Please try again later.",
-                "blocked_until": blocked_until_ts,
+                "blocked_until": blocked_until.timestamp(),
             }
         ),
         429,
@@ -1057,11 +1185,61 @@ def _send_open_command(matched_user, primary_ip, session_id, now, *, via_oidc=Fa
         return jsonify({"status": "error", "message": reason}), 500
 
 
+def _url_host(url):
+    """Host and port of a URL, without the port if it is the default one: browsers leave that out."""
+    parts = urlsplit(url)
+    host = parts.netloc.lower()
+    return host.removesuffix({"http": ":80", "https": ":443"}.get(parts.scheme, ""))
+
+
+def _is_same_origin_request():
+    """Whether this request came from DoorOpener's own pages.
+
+    SameSite cookies are still sent by other subdomains of the same site (and other ports on the same
+    host), so a login cookie alone does not show that the visitor meant to open the door.
+    """
+    # Set by the browser and out of reach of page scripts. Compares what the browser sees, so it stays
+    # right behind a proxy that rewrites the Host header. Browsers leave it out over plain HTTP.
+    fetch_site = request.headers.get("Sec-Fetch-Site")
+    if fetch_site:
+        return fetch_site == "same-origin"
+
+    origin = request.headers.get("Origin")
+    if origin:
+        try:
+            origin_host = _url_host(origin)
+            own_hosts = {request.host.lower(), _url_host(oidc_redirect_uri or "")}
+        except ValueError:
+            return False
+        return bool(origin_host) and origin_host in own_hosts
+
+    # Neither header: not a current browser. Requiring JSON still stops a page elsewhere, since a
+    # browser asks permission (CORS preflight) before sending that cross-origin, and never gets it.
+    return request.is_json
+
+
+def _refuse_cross_origin(primary_ip, session_id, now):
+    """Log and refuse a door request sent by a page that is not ours."""
+    log_attempt(
+        "CROSS_ORIGIN",
+        "Refused a door request sent by another website",
+        primary_ip=primary_ip,
+        session_id=session_id,
+        now=now,
+    )
+    return jsonify({"status": "error", "message": "Request refused: it did not come from this site"}), 403
+
+
 @app.route("/open-door", methods=["POST"])
 def open_door():
     try:
         primary_ip, session_id, identifier = get_client_identifier()
         now = get_current_time()
+
+        # The browser says another site sent this. Refused before anything is counted, so that site
+        # can't use up the visitor's PIN attempts either.
+        if request.headers.get("Sec-Fetch-Site") in ("cross-site", "same-site"):
+            return _refuse_cross_origin(primary_ip, session_id, now)
 
         # Enforce session-based blocking stored in signed cookie (persists across workers)
         sess_block_ts = session.get("blocked_until_ts")
@@ -1086,8 +1264,9 @@ def open_door():
             )
 
         # Check in-memory session-based blocking (fallback when running single-worker)
-        if session_blocked_until[session_id] and now < session_blocked_until[session_id]:
-            remaining = (session_blocked_until[session_id] - now).total_seconds()
+        session_block = _active_block(session_blocked_until, session_id, now)
+        if session_block:
+            remaining = (session_block - now).total_seconds()
             log_attempt(
                 "SESSION_BLOCKED",
                 f"Session blocked for {int(remaining)} more seconds",
@@ -1100,15 +1279,16 @@ def open_door():
                     {
                         "status": "error",
                         "message": "Too many failed attempts. Please try again later.",
-                        "blocked_until": session_blocked_until[session_id].timestamp(),
+                        "blocked_until": session_block.timestamp(),
                     }
                 ),
                 429,
             )
 
         # Check IP-based blocking (fallback)
-        if ip_blocked_until[identifier] and now < ip_blocked_until[identifier]:
-            remaining = (ip_blocked_until[identifier] - now).total_seconds()
+        ip_block = _active_block(ip_blocked_until, identifier, now)
+        if ip_block:
+            remaining = (ip_block - now).total_seconds()
             log_attempt(
                 "IP_BLOCKED",
                 f"IP blocked for {int(remaining)} more seconds",
@@ -1121,7 +1301,7 @@ def open_door():
                     {
                         "status": "error",
                         "message": "Too many failed attempts. Please try again later.",
-                        "blocked_until": ip_blocked_until[identifier].timestamp(),
+                        "blocked_until": ip_block.timestamp(),
                     }
                 ),
                 429,
@@ -1130,11 +1310,10 @@ def open_door():
         # Determine if OIDC session can open without PIN
         # OIDC must be fully enabled (oauth registered), otherwise treat as unauthenticated
         oidc_auth = bool(oauth) and bool(session.get("oidc_authenticated"))
-        oidc_exp = session.get("oidc_exp")
 
         # Check token expiration
         oidc_session_expired = False
-        if oidc_auth and (not oidc_exp or oidc_exp < time.time()):
+        if oidc_auth and _oidc_session_expired():
             # OIDC session has expired, clear all relevant session data
             session.pop("oidc_authenticated", None)
             session.pop("oidc_user", None)
@@ -1157,6 +1336,11 @@ def open_door():
 
         # If no PIN provided but OIDC user is authenticated and allowed, proceed without PIN
         if (not pin_from_request) and oidc_auth and oidc_user_allowed and not require_pin_for_oidc:
+            # Only the login cookie vouches for this request, so it must come from our own page. A PIN
+            # needs no such proof: another site would have to know it.
+            if not _is_same_origin_request():
+                return _refuse_cross_origin(primary_ip, session_id, now)
+
             # Re-check block state right before granting access
             blocked = _enforce_active_block(session_id, identifier, now, primary_ip, oidc_user or "UNKNOWN")
             if blocked is not None:
@@ -1164,14 +1348,8 @@ def open_door():
 
             matched_user = oidc_user or "oidc-user"
             # Reset failed attempts upon authorized OIDC use (no active block reached here)
-            ip_failed_attempts[identifier] = 0
-            session_failed_attempts[session_id] = 0
-            block_strikes.pop(identifier, None)
-            block_strikes.pop(session_id, None)
-            if identifier in ip_blocked_until:
-                del ip_blocked_until[identifier]
-            if session_id in session_blocked_until:
-                del session_blocked_until[session_id]
+            _forget_client(identifier)
+            _forget_client(session_id)
 
             return _send_open_command(matched_user, primary_ip, session_id, now, via_oidc=True)
 
@@ -1184,8 +1362,7 @@ def open_door():
         pin_valid, validated_pin = validate_pin_input(pin_from_request)
         if not pin_valid:
             # Increment all counters on invalid input
-            ip_failed_attempts[identifier] += 1
-            session_failed_attempts[session_id] += 1
+            record_client_failure(identifier, session_id)
             record_global_failure(primary_ip, session_id, now)
 
             reason = "Invalid PIN format"  # Error message
@@ -1208,14 +1385,8 @@ def open_door():
                 return blocked
 
             # Reset failed attempts on successful auth (no active block reached here)
-            ip_failed_attempts[identifier] = 0
-            session_failed_attempts[session_id] = 0
-            block_strikes.pop(identifier, None)
-            block_strikes.pop(session_id, None)
-            if identifier in ip_blocked_until:
-                del ip_blocked_until[identifier]
-            if session_id in session_blocked_until:
-                del session_blocked_until[session_id]
+            _forget_client(identifier)
+            _forget_client(session_id)
             session.pop("blocked_until_ts", None)
 
             return _send_open_command(matched_user, primary_ip, session_id, now)
@@ -1227,20 +1398,22 @@ def open_door():
             disabled_user = users_store.find_disabled_user_by_pin(pin_from_request)
 
             # Failed authentication - increment all counters
-            ip_failed_attempts[identifier] += 1
-            session_failed_attempts[session_id] += 1
+            record_client_failure(identifier, session_id)
             record_global_failure(primary_ip, session_id, now)
 
             # Check session-based blocking first (harder to bypass)
             if session_failed_attempts[session_id] >= SESSION_MAX_ATTEMPTS:
                 duration = next_block_duration(session_id)
                 session_blocked_until[session_id] = now + duration
+                session_failed_attempts[session_id] = 0
                 # Also persist in signed session cookie so block applies across workers
                 session["blocked_until_ts"] = (get_current_time() + duration).timestamp()
                 reason = f"Invalid PIN. Session blocked for {_minutes(duration)} minutes"
             elif ip_failed_attempts[identifier] >= MAX_ATTEMPTS:
                 duration = next_block_duration(identifier)
                 ip_blocked_until[identifier] = now + duration
+                ip_failed_attempts[identifier] = 0
+                session_failed_attempts[session_id] = 0
                 reason = f"Invalid PIN. Access blocked for {_minutes(duration)} minutes"
             else:
                 reason = "Invalid PIN"
@@ -1258,10 +1431,11 @@ def open_door():
                 log_attempt("AUTH_FAILURE", reason, primary_ip=primary_ip, session_id=session_id, now=now)
             # Include blocked_until if a block is now active
             resp = {"status": "error", "message": reason}
-            if session_blocked_until[session_id] and now < session_blocked_until[session_id]:
-                resp["blocked_until"] = session_blocked_until[session_id].timestamp()
-            elif ip_blocked_until[identifier] and now < ip_blocked_until[identifier]:
-                resp["blocked_until"] = ip_blocked_until[identifier].timestamp()
+            active_block = _active_block(session_blocked_until, session_id, now) or _active_block(
+                ip_blocked_until, identifier, now
+            )
+            if active_block:
+                resp["blocked_until"] = active_block.timestamp()
             return jsonify(resp), 401
 
     except HTTPException:
@@ -1442,6 +1616,7 @@ def oidc_callback():
             session["admin_login_time"] = get_current_time().isoformat()
             session["admin_user"] = user
             session["admin_csrf_token"] = secrets.token_hex(32)
+            session["admin_password_stamp"] = _admin_password_stamp()
 
         # All users are redirected to the home page after login.
         return redirect(url_for("index"))
@@ -1479,19 +1654,21 @@ def _warn_if_secure_cookie_over_http():
 @app.route("/admin/auth", methods=["POST"])
 def admin_auth():
     """Authenticate admin password with progressive delays and temporary blocking.
-    Uses the same session-based counters as open_door to slow brute force attempts.
+    Works like open_door, but with its own counters (see _admin_key).
     """
-    data = request.get_json()
-    password = data.get("password", "").strip() if data else ""
-    remember_me = data.get("remember_me", False) if data else False
+    data = _json_object(silent=False)
+    password = _string_field(data, "password", "").strip()
+    remember_me = _bool_field(data, "remember_me", False)
 
     # Identify client/session for throttling
     primary_ip, session_id, identifier = get_client_identifier()
+    session_key, ip_key = _admin_key(session_id), _admin_key(identifier)
 
     # Check if this session is currently blocked
     now = get_current_time()
-    if session_blocked_until.get(session_id) and now < session_blocked_until[session_id]:
-        remaining = (session_blocked_until[session_id] - now).total_seconds()
+    session_block = _active_block(session_blocked_until, session_key, now)
+    if session_block:
+        remaining = (session_block - now).total_seconds()
         log_attempt(
             "ADMIN_SESSION_BLOCKED",
             f"Admin auth blocked for {int(remaining)}s",
@@ -1511,8 +1688,9 @@ def admin_auth():
         )
 
     # Check if this IP is currently blocked (catches multi-session brute force)
-    if ip_blocked_until.get(identifier) and now < ip_blocked_until[identifier]:
-        remaining = (ip_blocked_until[identifier] - now).total_seconds()
+    ip_block = _active_block(ip_blocked_until, ip_key, now)
+    if ip_block:
+        remaining = (ip_block - now).total_seconds()
         log_attempt(
             "ADMIN_IP_BLOCKED",
             f"Admin auth IP-blocked for {int(remaining)}s",
@@ -1533,18 +1711,13 @@ def admin_auth():
 
     if verify_admin_password(password):
         # Success: clear counters for this session and IP
-        session_failed_attempts[session_id] = 0
-        if session_id in session_blocked_until:
-            del session_blocked_until[session_id]
-        ip_failed_attempts[identifier] = 0
-        block_strikes.pop(session_id, None)
-        block_strikes.pop(identifier, None)
-        if identifier in ip_blocked_until:
-            del ip_blocked_until[identifier]
+        _forget_client(ip_key)
+        _forget_client(session_key)
 
         session["admin_authenticated"] = True
         session["admin_login_time"] = now.isoformat()
         session["admin_csrf_token"] = secrets.token_hex(32)
+        session["admin_password_stamp"] = _admin_password_stamp()
         _warn_if_secure_cookie_over_http()
 
         # Set session to be permanent if remember_me is checked
@@ -1571,18 +1744,22 @@ def admin_auth():
         return jsonify({"status": "success"})
     else:
         # Failure: increment session and IP counters
-        session_failed_attempts[session_id] += 1
-        ip_failed_attempts[identifier] += 1
+        record_client_failure(ip_key, session_key)
+        record_global_failure(primary_ip, session_id, now)
 
-        # Block session after SESSION_MAX_ATTEMPTS failures
-        if session_failed_attempts[session_id] >= SESSION_MAX_ATTEMPTS:
-            duration = next_block_duration(session_id)
-            session_blocked_until[session_id] = now + duration
-            details = f"Invalid admin password. Session blocked for {_minutes(duration)} minutes"
-        elif ip_failed_attempts[identifier] >= SESSION_MAX_ATTEMPTS:
-            duration = next_block_duration(identifier)
-            ip_blocked_until[identifier] = now + duration
+        # The IP goes first: both limits are the same here, so a session block alone would leave the
+        # IP's count at its limit, and one typo after the lockout would start the next one.
+        if ip_failed_attempts[ip_key] >= SESSION_MAX_ATTEMPTS:
+            duration = next_block_duration(ip_key)
+            ip_blocked_until[ip_key] = now + duration
+            ip_failed_attempts[ip_key] = 0
+            session_failed_attempts[session_key] = 0
             details = f"Invalid admin password. IP blocked for {_minutes(duration)} minutes"
+        elif session_failed_attempts[session_key] >= SESSION_MAX_ATTEMPTS:
+            duration = next_block_duration(session_key)
+            session_blocked_until[session_key] = now + duration
+            session_failed_attempts[session_key] = 0
+            details = f"Invalid admin password. Session blocked for {_minutes(duration)} minutes"
         else:
             details = "Invalid admin password"
 
@@ -1637,8 +1814,8 @@ def admin_notice_set():
         return jsonify({"error": "Unauthorized"}), 401
     if not _check_admin_csrf():
         return jsonify({"error": "Invalid CSRF token"}), 403
-    data = request.get_json(silent=True) or {}
-    notice = data.get("notice", "").strip()
+    data = _json_object()
+    notice = _string_field(data, "notice", "").strip()
     try:
         set_config_option_and_save("server", "notice", notice or None)
     except OSError as e:
@@ -1668,10 +1845,9 @@ def admin_test_mode_set():
         return jsonify({"error": "Unauthorized"}), 401
     if not _check_admin_csrf():
         return jsonify({"error": "Invalid CSRF token"}), 403
-    data = request.get_json(silent=True) or {}
-    if "enabled" not in data:
+    new_value = _bool_field(_json_object(), "enabled")
+    if new_value is None:
         return jsonify({"error": "Missing 'enabled' field"}), 400
-    new_value = bool(data["enabled"])
     try:
         set_config_option_and_save("server", "test_mode", "true" if new_value else "false")
     except OSError as e:
@@ -1768,8 +1944,7 @@ def report_problem():
     if not pushbullet_token:
         return jsonify({"error": "Notifications not configured"}), 503
 
-    data = request.get_json(silent=True) or {}
-    message = data.get("message", "").strip()
+    message = _string_field(_json_object(), "message", "").strip()
     if not message:
         return jsonify({"error": "Message is required"}), 400
     if len(message) > 500:
@@ -1800,11 +1975,18 @@ def report_problem():
     return jsonify({"status": "ok"})
 
 
+def _oidc_session_expired():
+    """True if the SSO login in this session is past its expiry, or has none recorded."""
+    oidc_exp = session.get("oidc_exp")
+    return not oidc_exp or oidc_exp < time.time()
+
+
 @app.route("/auth/status")
 def auth_status():
     """Return current authentication status and OIDC capability flags for UI."""
     enabled = bool(oauth)
-    authenticated = enabled and bool(session.get("oidc_authenticated"))
+    # Same expiry rule as /open-door, so the page never offers an SSO open that would be refused
+    authenticated = enabled and bool(session.get("oidc_authenticated")) and not _oidc_session_expired()
     return jsonify(
         {
             "oidc_enabled": enabled,
@@ -1908,8 +2090,7 @@ def admin_logs_clear():
     if not _check_admin_csrf():
         return jsonify({"error": "Invalid CSRF token"}), 403
 
-    body = request.get_json(silent=True) or {}
-    mode = (body.get("mode") or "all").lower()
+    mode = (_string_field(_json_object(), "mode") or "all").lower()
 
     try:
         removed = 0
@@ -2014,7 +2195,7 @@ def _revoke_admin_session():
 
 
 def _clear_admin_session():
-    for key in ("admin_authenticated", "admin_login_time", "admin_csrf_token", "admin_user"):
+    for key in ("admin_authenticated", "admin_login_time", "admin_csrf_token", "admin_user", "admin_password_stamp"):
         session.pop(key, None)
 
 
@@ -2023,9 +2204,13 @@ def _admin_session_valid() -> bool:
 
     The age is measured from the server-recorded login time: ADMIN_SESSION_MAX_AGE normally,
     ADMIN_REMEMBER_MAX_AGE for a "remember me" login. A session with a missing, unparsable or
-    future-dated login time is treated as expired, and an expired one is cleared.
+    future-dated login time is treated as expired, and an expired one is cleared. So is a session
+    started under a different admin password, or one from before sessions recorded that.
     """
     if not session.get("admin_authenticated"):
+        return False
+    if not hmac.compare_digest(session.get("admin_password_stamp", ""), _admin_password_stamp()):
+        _clear_admin_session()
         return False
     if _session_fingerprint() in _revoked_admin_sessions:
         _clear_admin_session()
@@ -2097,11 +2282,11 @@ def admin_users_create():
         return jsonify({"error": "Authentication required"}), 401
     if not _check_admin_csrf():
         return jsonify({"error": "Invalid CSRF token"}), 403
+    body = _json_object()
+    username = _string_field(body, "username")
+    pin = _string_field(body, "pin")
+    active = _bool_field(body, "active", True)
     try:
-        body = request.get_json(silent=True) or {}
-        username = body.get("username")
-        pin = body.get("pin")
-        active = bool(body.get("active", True))
         if not username or not pin:
             return jsonify({"error": "username and pin are required"}), 400
         if username in user_pins:
@@ -2234,13 +2419,13 @@ def admin_users_update(username: str):
         return jsonify({"error": "Authentication required"}), 401
     if not _check_admin_csrf():
         return jsonify({"error": "Invalid CSRF token"}), 403
+    body = _json_object()
+    pin = _string_field(body, "pin")
+    active = _bool_field(body, "active")
     try:
         # A migrated user whose [pins] entry could not be removed is in both; the store wins.
         if username in user_pins and not users_store.user_exists(username):
             return jsonify({"error": "Config-defined users cannot be edited via UI"}), 409
-        body = request.get_json(silent=True) or {}
-        pin = body.get("pin")
-        active = body.get("active")
         if pin is not None:
             if any(cfg_pin == pin for cfg_user, cfg_pin in user_pins.items() if cfg_user != username):
                 return jsonify({"error": "PIN already in use by another user"}), 409
@@ -2343,8 +2528,7 @@ def admin_users_migrate(username: str):
         return jsonify({"error": "User not found in config"}), 404
 
     # Parse optional new PIN from request
-    body = request.get_json(silent=True) or {}
-    new_pin = body.get("pin")
+    new_pin = _string_field(_json_object(), "pin")
     if new_pin is not None:
         if not is_valid_pin(new_pin):
             return jsonify({"error": "PIN must be 4-8 digits"}), 400
@@ -2458,46 +2642,25 @@ def admin_users_migrate_all():
 
 @app.route("/oidc/logout")
 def oidc_logout():
-    """Logout from OIDC and clear session"""
+    """Log out locally, then at the OIDC provider when it can be reached."""
     _revoke_admin_session()
-    if oauth:
-        try:
-            # Clear the local session
-            session.clear()
-
-            # Fetch the .well-known configuration
-            well_known_url = f"{oidc_issuer}/.well-known/openid-configuration"
-            response = requests.get(well_known_url, timeout=10)
-            if response.status_code == 200:
-                config = response.json()
-                logout_url = config.get("end_session_endpoint")
-                if logout_url:
-                    # Redirect to the OIDC provider's logout endpoint
-                    return redirect(f"{logout_url}?redirect_uri={url_for('index', _external=True)}")
-                else:
-                    logger.error("Logout URL not found in .well-known configuration")
-                    return (
-                        jsonify({"status": "error", "message": "Logout URL not found"}),
-                        500,
-                    )
-            else:
-                logger.error(f"Failed to fetch .well-known configuration: {response.status_code}")
-                return (
-                    jsonify(
-                        {
-                            "status": "error",
-                            "message": "Failed to fetch OIDC configuration",
-                        }
-                    ),
-                    500,
-                )
-        except Exception as e:
-            logger.error(f"Error during OIDC logout: {e}")
-            return jsonify({"status": "error", "message": "Failed to logout"}), 500
-    else:
-        # If OIDC is not enabled, just clear the session
-        session.clear()
+    session.clear()
+    if not oauth:
         return redirect(url_for("index"))
+    try:
+        well_known_url = f"{oidc_issuer}/.well-known/openid-configuration"
+        response = requests.get(well_known_url, timeout=5)
+        if response.status_code == 200:
+            logout_url = response.json().get("end_session_endpoint")
+            if logout_url:
+                return redirect(f"{logout_url}?redirect_uri={url_for('index', _external=True)}")
+            logger.error("Logout URL not found in .well-known configuration")
+        else:
+            logger.error(f"Failed to fetch .well-known configuration: {response.status_code}")
+    except Exception as e:
+        logger.error(f"Error during OIDC logout: {e}")
+    # The local session is gone either way; the keypad page explains that the provider's may not be.
+    return redirect(url_for("index", sso_logout="local"))
 
 
 @app.route("/health", methods=["GET"])

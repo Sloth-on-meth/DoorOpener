@@ -1,5 +1,5 @@
 /* DoorOpener Service Worker */
-const CACHE_VERSION = 'v6'; // bump to purge everything cached by earlier versions
+const CACHE_VERSION = 'v7'; // bump to purge everything cached by earlier versions
 const CACHE_NAME = `dooropener-cache-${CACHE_VERSION}`;
 const ASSETS = [
   '/',

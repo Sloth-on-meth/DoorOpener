@@ -1,6 +1,10 @@
 """OIDC login, callback validation and logout, driven with a fake Authentik client."""
 
+import json
+import shutil
+import subprocess
 import time
+from pathlib import Path
 from types import SimpleNamespace
 
 import pytest
@@ -140,6 +144,8 @@ def test_admin_group_member_also_gets_an_admin_session(env):
         assert s["admin_user"] == "alice@example.com"
         assert s["admin_csrf_token"] and s["admin_login_time"]
     assert client.get("/admin/check-auth").get_json()["authenticated"] is True
+    env.monkeypatch.setattr(env.app, "admin_password", "a-new-password")
+    assert client.get("/admin/check-auth").get_json()["authenticated"] is False
 
 
 def test_user_group_member_is_not_an_admin(env):
@@ -314,14 +320,47 @@ def test_logout_redirects_to_the_provider_end_session_endpoint(env, monkeypatch)
         {"body": {}},  # no end_session_endpoint advertised
         {"status": 503, "body": {}},
         {"error": RuntimeError("network down")},
+        {"body": ["not", "an", "object"]},
     ],
 )
-def test_logout_failures_are_a_500_but_still_clear_the_session(env, monkeypatch, kwargs):
+def test_logout_goes_home_and_clears_the_session_when_the_provider_fails(env, monkeypatch, kwargs):
     _discovery(env, monkeypatch, **kwargs)
     client = env.install(FakeAuthentik())
     with client.session_transaction() as s:
         s["oidc_authenticated"] = True
     r = client.get("/oidc/logout")
-    assert r.status_code == 500 and r.get_json()["status"] == "error"
+    assert r.status_code == 302 and r.headers["Location"] == "/?sso_logout=local"
     with client.session_transaction() as s:
         assert not s.get("oidc_authenticated")
+
+
+LOGOUT_NOTICE_HARNESS = r"""
+const { src, href } = JSON.parse(require('fs').readFileSync(0, 'utf8'));
+const toasts = [], replaced = [];
+const window = { location: { href }, history: { replaceState: (a, b, url) => replaced.push(url) } };
+new Function('window', 'showStatus', src + '; showLogoutNotice();')(window, (m) => toasts.push(m));
+console.log(JSON.stringify({ toasts, replaced }));
+"""
+
+
+@pytest.mark.skipif(shutil.which("node") is None, reason="node not installed")
+@pytest.mark.parametrize(
+    "query, replaced",
+    [("?sso_logout=local", ["/"]), ("?a=1&sso_logout=local", ["/?a=1"]), ("", []), ("?sso_logout=other", [])],
+)
+def test_keypad_explains_a_local_only_logout_once(query, replaced):
+    js = (Path(__file__).parent.parent / "static" / "index.js").read_text(encoding="utf-8")
+    start = js.index("function showLogoutNotice(")
+    src = js[start : js.index("function setKeypadDisabled(", start)]
+    res = subprocess.run(
+        ["node", "-e", LOGOUT_NOTICE_HARNESS],
+        input=json.dumps({"src": src, "href": f"https://door.example/{query}"}),
+        capture_output=True,
+        text=True,
+        timeout=30,
+    )
+    assert res.returncode == 0, res.stderr
+    out = json.loads(res.stdout)
+    assert out["replaced"] == replaced
+    assert len(out["toasts"]) == len(replaced)
+    assert all("still be signed in" in t for t in out["toasts"])

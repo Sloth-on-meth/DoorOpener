@@ -22,6 +22,7 @@
         <div id="submit-overlay"></div>
         <!-- Access popups -->
         <div id="accessDeniedPopup" class="access-popup denied" role="alert"></div>
+        <div id="serviceErrorPopup" class="access-popup denied service-error" role="alert"></div>
         <div id="accessGrantedPopup" class="access-popup granted" role="status">Access Granted</div>
         {% if page_title %}
         <div id="page-title">{{ page_title }}</div>
@@ -118,7 +119,7 @@
         </div>
     </div>
 
-    <script nonce="{{ csp_nonce }}">window.DOOR_CONFIG = { appVersion: {{ app_version|tojson }}, easterEgg: {{ (easter_egg_enabled|default(false))|tojson }}, pushbullet: {{ (pushbullet_enabled|default(false))|tojson }} };</script>
+    <script nonce="{{ csp_nonce }}">window.DOOR_CONFIG = { easterEgg: {{ (easter_egg_enabled|default(false))|tojson }}, pushbullet: {{ (pushbullet_enabled|default(false))|tojson }} };</script>
     <script src="/static/index.js"></script>
 </body>
 
