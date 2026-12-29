@@ -35,8 +35,14 @@
             return length >= 8 ? AUTO_SUBMIT_FULL_MS : AUTO_SUBMIT_MS;
         }
 
+        // Locked while a request is in flight and while a lockout countdown runs. The physical keyboard
+        // goes through the same check, since disabling the buttons doesn't stop it.
+        function isKeypadLocked() {
+            return isSubmitting || blockCountdownTimer !== null;
+        }
+
         function addDigit(digit) {
-            if (isSubmitting) return;
+            if (isKeypadLocked()) return;
             if (currentPin.length < 8) {
                 currentPin += digit;
                 updatePinDisplay();
@@ -53,7 +59,7 @@
                 }
                 if (currentPin.length >= 4) {
                     autoSubmitTimer = setTimeout(() => {
-                        if (isSubmitting || currentPin.length < 4) return;
+                        if (isKeypadLocked() || currentPin.length < 4) return;
                         // Easter egg: only once typing has paused, so longer PINs starting with 6767
                         // can still be entered. Submitting by hand sends 6767 as a normal PIN.
                         if (DOOR_CONFIG.easterEgg && currentPin === '6767') {
@@ -202,6 +208,7 @@
         }
 
         function openDoor() {
+            if (isKeypadLocked()) return; // Prevent concurrent submissions and attempts during a lockout
             const pin = currentPin;
 
             // If OIDC is authenticated and PIN is not required, allow pinless open
@@ -214,7 +221,6 @@
                 }
             }
 
-            if (isSubmitting) return; // Prevent concurrent submissions
             isSubmitting = true;
             setKeypadDisabled(true);
             if (autoSubmitTimer) { clearTimeout(autoSubmitTimer); autoSubmitTimer = null; }
@@ -266,7 +272,7 @@
 
                         // Play failure sound and enhanced vibration
                         playFailureSound();
-                        showAccessPopup('accessDeniedPopup', null, data && data.message ? data.message : 'Access Denied');
+                        showFailedOpen(status, data);
                         flashContainer('deny');
                         if (window.navigator.vibrate) {
                             // Enhanced failure vibration pattern: strong buzz with pauses
@@ -291,14 +297,14 @@
                         // problem keep it so the retry is one tap.
                         if (!keepPin) currentPin = '';
                         updatePinDisplay();
-                        setKeypadDisabled(false);
                         isSubmitting = false;
+                        setKeypadDisabled(isKeypadLocked());
                     }, 1200);
                 });
         }
 
         function openDoorWithSSO() {
-            if (isSubmitting) return;
+            if (isKeypadLocked()) return;
             isSubmitting = true;
             setKeypadDisabled(true);
             if (autoSubmitTimer) { clearTimeout(autoSubmitTimer); autoSubmitTimer = null; }
@@ -332,7 +338,7 @@
                         submitBtn.style.background = 'linear-gradient(135deg, #dc3545, #c82333)';
                         submitBtn.textContent = '✗';
                         playFailureSound();
-                        showAccessPopup('accessDeniedPopup', null, data && data.message ? data.message : 'Access Denied');
+                        showFailedOpen(status, data);
                         flashContainer('deny');
                         if (window.navigator.vibrate) window.navigator.vibrate([200, 100, 200, 100, 300]);
                         onDoorFailure();
@@ -346,8 +352,8 @@
                         const submitBtn = document.getElementById('submitBtn');
                         submitBtn.style.background = 'linear-gradient(135deg, #4CAF50, #45a049)';
                         submitBtn.textContent = '✓';
-                        setKeypadDisabled(false);
                         isSubmitting = false;
+                        setKeypadDisabled(isKeypadLocked());
                     }, 1200);
                 });
         }
@@ -429,40 +435,14 @@
             }
         }
 
-        function _compareVersions(a, b) {
-            const pa = a.split('.').map(Number);
-            const pb = b.split('.').map(Number);
-            for (let i = 0; i < Math.max(pa.length, pb.length); i++) {
-                const diff = (pa[i] || 0) - (pb[i] || 0);
-                if (diff !== 0) return diff;
-            }
-            return 0;
-        }
-
-        function checkForUpdate(currentVersion) {
-            if (!currentVersion || sessionStorage.getItem('updateChecked')) return;
-            sessionStorage.setItem('updateChecked', '1');
-            fetch('https://api.github.com/repos/Sloth-on-meth/DoorOpener/releases/latest', { cache: 'no-store' })
-                .then(r => r.ok ? r.json() : null)
-                .then(data => {
-                    if (!data || !data.tag_name) return;
-                    const latest = data.tag_name.replace(/^v/, '');
-                    if (_compareVersions(latest, currentVersion) > 0) {
-                        const container = document.getElementById('toast-container');
-                        if (!container) return;
-                        const t = document.createElement('div');
-                        t.className = 'toast info';
-                        const a = document.createElement('a');
-                        a.href = data.html_url || 'https://github.com/Sloth-on-meth/DoorOpener/releases';
-                        a.target = '_blank';
-                        a.rel = 'noopener noreferrer';
-                        a.textContent = `Update available: v${latest}`;
-                        t.appendChild(a);
-                        container.appendChild(t);
-                        setTimeout(() => t.classList.add('show'), 10);
-                    }
-                })
-                .catch(() => {});
+        // /oidc/logout lands here with ?sso_logout=local when only the DoorOpener session could be ended.
+        function showLogoutNotice() {
+            const url = new URL(window.location.href);
+            if (url.searchParams.get('sso_logout') !== 'local') return;
+            showStatus('Logged out here. You may still be signed in at your SSO provider.', 'success');
+            // Drop the parameter so a reload doesn't repeat the message
+            url.searchParams.delete('sso_logout');
+            window.history.replaceState(null, '', url.pathname + url.search + url.hash);
         }
 
         function setKeypadDisabled(disabled) {
@@ -495,7 +475,7 @@
                         blockCountdownTimer = null;
                         el.classList.remove('show');
                         setTimeout(() => el.remove(), 500);
-                        setKeypadDisabled(false);
+                        setKeypadDisabled(isKeypadLocked());
                     }
                 };
                 if (blockCountdownTimer) clearInterval(blockCountdownTimer);
@@ -631,11 +611,26 @@
             setTimeout(() => c.classList.remove('flash-grant', 'flash-deny'), 1400);
         }
 
+        // A 5xx answer means the door or Home Assistant failed, not that the PIN was refused.
+        function showFailedOpen(status, data) {
+            const message = data && data.message;
+            if (status >= 500) {
+                showAccessPopup('serviceErrorPopup', null, message || 'The door did not open');
+            } else {
+                showAccessPopup('accessDeniedPopup', null, message || 'Access Denied');
+            }
+        }
+
         function showAccessPopup(id, name, errorMsg) {
             const popup = document.getElementById(id);
             if (!popup) return;
             clearInterval(popup._typeInterval);
             clearInterval(popup._blinkInterval);
+            clearTimeout(popup._hideTimer); // left over from the previous attempt
+            // The popups share one spot, so a quick retry must not draw over the previous result
+            document.querySelectorAll('.access-popup').forEach(other => {
+                if (other !== popup) other.style.display = 'none';
+            });
 
             popup.style.display = 'block';
             setTimeout(() => popup.classList.add('visible'), 10);
@@ -673,8 +668,8 @@
                         }
                     }
                 }, 48);
-            } else if (id === 'accessDeniedPopup') {
-                const line1 = '✕ ACCESS_DENIED';
+            } else {
+                const line1 = id === 'serviceErrorPopup' ? '! SERVICE_ERROR' : '✕ ACCESS_DENIED';
                 const line2 = errorMsg ? '> ' + errorMsg.toUpperCase() : null;
                 const sl = '<span class="scan-line"></span>';
                 let i = 0;
@@ -704,12 +699,13 @@
                 }, 40);
             }
 
-            const hideDelay = id === 'accessGrantedPopup' ? 2800 : 2200;
-            setTimeout(() => {
+            // The service message is longer, so it needs more time to type out and be read
+            const hideDelay = { accessGrantedPopup: 2800, serviceErrorPopup: 4500 }[id] || 2200;
+            popup._hideTimer = setTimeout(() => {
                 clearInterval(popup._typeInterval);
                 clearInterval(popup._blinkInterval);
                 popup.classList.remove('visible');
-                setTimeout(() => {
+                popup._hideTimer = setTimeout(() => {
                     popup.style.display = 'none';
                     popup.innerHTML = '';
                 }, 400);
@@ -742,8 +738,7 @@
             });
             if (!document.hidden) startBatteryPolling();
 
-            // Check for a newer release on GitHub (non-blocking, once per session)
-            checkForUpdate(DOOR_CONFIG.appVersion);
+            showLogoutNotice();
 
             // Query authentication status for OIDC UX
             fetch('/auth/status', { credentials: 'same-origin', cache: 'no-store' })
@@ -790,7 +785,7 @@
             const clearBtn = document.getElementById('clearBtn');
             if (clearBtn) clearBtn.addEventListener('click', clearPin);
             const submitBtn2 = document.getElementById('submitBtn');
-            if (submitBtn2) submitBtn2.addEventListener('click', () => { if (!isSubmitting) openDoor(); });
+            if (submitBtn2) submitBtn2.addEventListener('click', () => openDoor());
             const ssoOpenBtn = document.getElementById('ssoOpenBtn');
             if (ssoOpenBtn) ssoOpenBtn.addEventListener('click', openDoorWithSSO);
             const ssoLogoutBtn = document.getElementById('ssoLogoutBtn');
@@ -821,7 +816,7 @@
                     // interaction resets this and mouse users still get Enter = open the door.
                     const el = document.activeElement;
                     if (focusedByKeyboard && el && (el.tagName === 'BUTTON' || el.tagName === 'A')) return;
-                    if (!isSubmitting) openDoor();
+                    openDoor();
                     event.preventDefault();
                 }
             });
