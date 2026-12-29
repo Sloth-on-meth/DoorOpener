@@ -36,6 +36,7 @@ function advance(ms) {
   }
   now = end;
 }
+let cardTop = 0;
 const popups = {};
 for (const id of ['accessDeniedPopup', 'accessGrantedPopup', 'serviceErrorPopup']) {
   popups[id] = { style: { display: 'none' }, innerHTML: '', classList: { add() {}, remove() {} } };
@@ -43,6 +44,7 @@ for (const id of ['accessDeniedPopup', 'accessGrantedPopup', 'serviceErrorPopup'
 const document = {
   getElementById: (id) => popups[id] || null,
   querySelectorAll: () => Object.values(popups),
+  querySelector: () => ({ getBoundingClientRect: () => ({ top: cardTop }) }),
 };
 const lib = new Function('document', 'setTimeout', 'setInterval', 'clearTimeout', 'clearInterval',
   src + '; return { showFailedOpen, showAccessPopup };')(document, setTimeout, setInterval, clear, clear);
@@ -56,12 +58,16 @@ const seen = steps.map((step) => {
   }
   return shown;
 });
-console.log(JSON.stringify(seen));
+const tops = [-300, 80, 400].map((top) => {
+  cardTop = top;
+  lib.showAccessPopup('accessDeniedPopup', null, 'x');
+  return popups.accessDeniedPopup.style.top;
+});
+console.log(JSON.stringify({ seen, tops }));
 """
 
 
-def shown(*steps):
-    """Popups on screen after each (status, message, milliseconds waited) step."""
+def _run(steps):
     with open(os.path.join(ROOT, "static", "index.js"), encoding="utf-8") as f:
         js = f.read()
     src = "\n".join(_fn(js, n) for n in ("escapeHtml", "showFailedOpen", "showAccessPopup"))
@@ -74,7 +80,18 @@ def shown(*steps):
         timeout=30,
     )
     assert res.returncode == 0, res.stderr
-    return [{popup: html.unescape(text) for popup, text in s.items()} for s in json.loads(res.stdout)]
+    return json.loads(res.stdout)
+
+
+def shown(*steps):
+    """Popups on screen after each (status, message, milliseconds waited) step."""
+    return [{popup: html.unescape(text) for popup, text in s.items()} for s in _run(steps)["seen"]]
+
+
+@needs_node
+def test_popup_follows_the_card_but_stays_in_view_below_the_toasts():
+    # card scrolled away, card at the top (phone), card centred in a tall window
+    assert _run([])["tops"] == ["84px", "84px", "310px"]
 
 
 @needs_node

@@ -441,7 +441,7 @@
             /* fixed: also in view when the page is scrolled down to the ✓ key; below the toasts */
             display: none;
             position: fixed;
-            top: 84px;
+            top: 84px; /* showAccessPopup() moves it down along with the card */
             left: 50%;
             transform: translateX(-50%) translateY(-20px) scale(0.92);
             z-index: 10;

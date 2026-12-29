@@ -19,6 +19,7 @@ const fs = require('fs');
 const { src, scenario } = JSON.parse(fs.readFileSync(0, 'utf8'));
 const els = {};
 const makeEl = () => ({
+  scrollIntoView() {},
   style: {}, dataset: {}, value: '', textContent: '', innerHTML: '',
   classList: { add() {}, remove() {}, toggle() {} },
   addEventListener() {}, setAttribute() {}, appendChild(c) { this.child = c; }, querySelector: makeEl, remove() {},
@@ -40,21 +41,34 @@ const sessionStorage = {
   setItem: (k, v) => { store[k] = v; },
   removeItem: (k) => { delete store[k]; },
 };
+const urls = [];
 const fetch = async (url) => {
+  urls.push(url);
   if (scenario.offline) throw new Error('offline');
   if (url === '/admin/check-auth') {
     return { ok: true, status: 200, json: async () => ({ authenticated: scenario.authenticated }) };
   }
   const ok = scenario.status < 400;
+  if (ok && scenario.run === 'paging') {
+    const offset = Number(new URLSearchParams(url.split('?')[1]).get('offset'));
+    return { ok, status: 200, json: async () => ({ logs: [], offset, total: 1000, all: 1000 }) };
+  }
   return { ok, status: scenario.status, json: async () => (ok ? {} : { error: 'Authentication required' }) };
 };
 const page = new Function(
   'document', 'window', 'sessionStorage', 'fetch', 'AdminStats', 'setTimeout',
-  src + '; return { checkAuthentication, loadLogs, loadUsers, addUser, logout,'
+  src + '; return { checkAuthentication, loadLogs, loadUsers, addUser, logout, showFirstLogPage, turnLogPage,'
     + ' setAuth: () => { isAuthenticated = true; } };'
 )(document, window, sessionStorage, fetch, { render() {}, CATEGORY_ICON: {} }, () => {});
 if (scenario.run === 'check') {
   page.checkAuthentication();
+} else if (scenario.run === 'paging') {
+  page.setAuth();
+  (async () => {
+    await page.turnLogPage(1);
+    page.showFirstLogPage(); // a filter changed, and its answer is still on the way
+    page.turnLogPage(1);
+  })();
 } else if (scenario.run === 'logout') {
   els.dashboard = makeEl();
   page.setAuth();
@@ -69,7 +83,7 @@ setImmediate(() => {
   const el = (id) => els[id] || makeEl();
   const toast = el('toast-container').child;
   console.log(JSON.stringify({
-    reloads, store,
+    reloads, store, urls,
     logs: el('logTableBody').innerHTML, users: el('usersTableBody').innerHTML,
     logCards: el('logCards').innerHTML, userCards: el('userCards').innerHTML,
     dashboardHidden: el('dashboard').style.display === 'none',
@@ -162,3 +176,9 @@ def test_every_admin_call_handles_an_expired_session():
     """Only login and the session check may call fetch() directly."""
     direct = set(re.findall(r"\bfetch\('(/admin/[^'?]*)", JS))
     assert direct == {"/admin/auth", "/admin/check-auth"}
+
+
+@needs_node
+def test_next_right_after_a_filter_change_opens_the_second_page():
+    offsets = [int(re.search(r"offset=(\d+)", url)[1]) for url in _run(run="paging")["urls"]]
+    assert offsets == [100, 0, 100]

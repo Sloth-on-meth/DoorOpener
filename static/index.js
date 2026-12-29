@@ -637,6 +637,9 @@
                 if (other !== popup) other.style.display = 'none';
             });
 
+            // At the top edge of the card, or below the toasts when the card starts higher or is scrolled away
+            const card = document.querySelector('.container');
+            if (card) popup.style.top = Math.max(84, card.getBoundingClientRect().top - 90) + 'px';
             popup.style.display = 'block';
             setTimeout(() => popup.classList.add('visible'), 10);
 

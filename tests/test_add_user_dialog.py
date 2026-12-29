@@ -138,8 +138,45 @@ def test_a_failed_edit_keeps_the_dialog_and_then_saves():
     assert out["sent"] == [{"pin": "1357"}] * 2 and out["toasts"] == [["User updated", "success"]]
 
 
-def test_every_dialog_ignores_a_second_confirm_while_saving():
-    src = _function_source("showModal")
-    confirm = src[src.index("'#modalOk').addEventListener") :]
-    steps = [confirm.index(s) for s in ("if (submitting) return;", "submitting = true;", "onSubmit(card)")]
-    assert steps == sorted(steps)
+# Runs the real showModal() on a minimal page; onSubmit stays pending until the test settles it.
+MODAL_HARNESS = r"""
+const src = require('fs').readFileSync(0, 'utf8');
+const els = {};
+const make = () => ({
+  on: {}, setAttribute() {}, focus() {}, contains: () => true, appendChild() {},
+  addEventListener(type, fn) { this.on[type] = fn; },
+  querySelector: (sel) => (els[sel] = els[sel] || make()),
+  querySelectorAll: () => [],
+});
+let open = true, closes = 0;
+const body = { appendChild() {}, contains: () => true, removeChild() { open = false; } };
+const document = { body, activeElement: null, createElement: make, addEventListener() {}, removeEventListener() {} };
+const showModal = new Function('document', 'let modalSeq = 0; ' + src + '; return showModal;')(document);
+const pending = [], log = [];
+showModal('t', '', () => new Promise((resolve, reject) => pending.push({ resolve, reject })), () => { closes++; });
+const click = () => { els['#modalOk'].on.click(); };
+const tick = () => new Promise(setImmediate);
+(async () => {
+  click(); await tick(); click(); await tick();
+  log.push([pending.length, open]);
+  pending[0].reject(new Error('refused')); await tick();
+  log.push([pending.length, open]);
+  click(); await tick(); click(); await tick();
+  log.push([pending.length, open]);
+  pending[1].resolve(); await tick();
+  log.push([pending.length, open, closes]);
+  console.log(JSON.stringify(log));
+})();
+"""
+
+
+def test_every_dialog_sends_once_while_saving_and_can_retry_after_a_failure():
+    res = subprocess.run(
+        ["node", "-e", MODAL_HARNESS], input=_function_source("showModal"), capture_output=True, text=True, timeout=30
+    )
+    assert res.returncode == 0, res.stderr
+    double_click, failed, retried, saved = json.loads(res.stdout)
+    assert double_click == [1, True]
+    assert failed == [1, True]
+    assert retried == [2, True]
+    assert saved == [2, False, 1]
