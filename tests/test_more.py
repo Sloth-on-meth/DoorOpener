@@ -1,3 +1,4 @@
+import sys
 from datetime import datetime, timezone
 from unittest.mock import MagicMock, patch
 
@@ -176,6 +177,7 @@ def test_admin_logs_old_format_parsing(monkeypatch):
         c = client_app()
         with c.session_transaction() as s:
             s["admin_authenticated"] = True
+            s["admin_password_stamp"] = sys.modules["app"]._admin_password_stamp()
             s["admin_login_time"] = datetime.now(timezone.utc).isoformat()
         r = c.get("/admin/logs")
         assert r.status_code == 200

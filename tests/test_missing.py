@@ -2,6 +2,7 @@
 
 import json
 import os
+import sys
 import tempfile
 from datetime import datetime, timezone
 
@@ -21,6 +22,7 @@ _CSRF_TOKEN = "test-csrf-missing-12345"
 def _admin_session(client):
     with client.session_transaction() as s:
         s["admin_authenticated"] = True
+        s["admin_password_stamp"] = sys.modules["app"]._admin_password_stamp()
         s["admin_login_time"] = datetime.now(timezone.utc).isoformat()
         s["admin_csrf_token"] = _CSRF_TOKEN
 
