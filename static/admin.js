@@ -794,19 +794,29 @@
             </div>
             <div id="um_pin_hint" class="modal-hint"></div>
         `, async card => {
+            const generateBtn = card.querySelector('#um_generate');
+            // Still saving: a second click on Confirm must not send the same user twice.
+            if (generateBtn.disabled) throw new Error();
             const username = card.querySelector('#um_username').value.trim();
             const pin = card.querySelector('#um_pin').value.trim();
             if (!username) { modalError(card, 'Username required'); throw new Error(); }
             if (!/^[-_.A-Za-z0-9]{1,32}$/.test(username)) { modalError(card, 'Invalid username'); throw new Error(); }
             if (!/^\d{4,8}$/.test(pin)) { modalError(card, 'PIN must be 4-8 digits'); throw new Error(); }
             // No new PIN while the one being saved is in flight.
-            const generateBtn = card.querySelector('#um_generate');
             generateBtn.disabled = true;
-            try { await addUser(username, pin); } finally { generateBtn.disabled = false; }
+            modalError(card, '');
+            let error;
+            try { error = await addUser(username, pin); } finally { generateBtn.disabled = false; }
+            if (error) {
+                // Closed while saving: the dialog can't show the error any more.
+                if (card.isConnected) modalError(card, error); else showToast(error, 'error');
+                throw new Error(); // keeps the dialog open with what was typed
+            }
         });
         card.querySelector('#um_generate').addEventListener('click', () => fillGeneratedPin(card));
     }
 
+    // Returns the error message to show, or '' when the user was created.
     async function addUser(username, pin) {
         try {
             const res = await adminFetch('/admin/users', {
@@ -818,11 +828,12 @@
             });
             if (!res.ok) {
                 const err = await res.json().catch(() => ({}));
-                showToast('Create failed: ' + (err.error || res.status), 'error'); return;
+                return 'Create failed: ' + (err.error || res.status);
             }
-            showToast('User created', 'success');
-            await loadUsers();
-        } catch(e) { showToast('Create failed', 'error'); }
+        } catch(e) { return 'Create failed'; }
+        showToast('User created', 'success');
+        await loadUsers();
+        return '';
     }
 
     function openEditUser(username) {
