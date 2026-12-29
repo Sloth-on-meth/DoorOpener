@@ -1,5 +1,6 @@
 """Admin sessions are stateless signed cookies, so the server must enforce their age."""
 
+import sys
 from datetime import datetime, timedelta, timezone
 
 import pytest
@@ -22,6 +23,7 @@ def client(app_module, monkeypatch):
 def _session(client, *, age, permanent=False, login_time="auto"):
     with client.session_transaction() as s:
         s["admin_authenticated"] = True
+        s["admin_password_stamp"] = sys.modules["app"]._admin_password_stamp()
         s["admin_csrf_token"] = "tok"
         if login_time == "auto":
             s["admin_login_time"] = (datetime.now(timezone.utc) - age).isoformat()

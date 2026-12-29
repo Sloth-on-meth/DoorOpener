@@ -26,7 +26,7 @@ const fetch = (url, opts) => {
   sent.push(JSON.parse(opts.body));
   return new Promise((resolve, reject) => pending.push({ resolve, reject }));
 };
-const open = new Function('showModal', 'modalError', 'showToast', 'loadUsers', 'fetch', 'csrfToken',
+const open = new Function('showModal', 'modalError', 'showToast', 'loadUsers', 'adminFetch', 'csrfToken',
   'fillGeneratedPin', src + '; return openAddUser;')(
   showModal, modalError, showToast, loadUsers, fetch, 't', () => {});
 // Same contract as showModal's Confirm button: close only when onSubmit doesn't throw.

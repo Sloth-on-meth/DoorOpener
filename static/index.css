@@ -300,20 +300,6 @@
             color: #ff3b3b;
         }
 
-        .toast.info {
-            background: rgba(15, 55, 100, 0.94);
-            color: #bbdefb;
-        }
-        .toast.info::before {
-            content: '↑';
-            color: #64b5f6;
-        }
-        .toast.info a {
-            color: inherit;
-            text-decoration: underline;
-            text-underline-offset: 2px;
-        }
-
         .toast.warn {
             border-left-color: #ffb300;
             box-shadow: 0 8px 32px rgba(0, 0, 0, 0.36), 0 0 0 1px rgba(255, 179, 0, 0.12), inset 3px 0 24px rgba(255, 179, 0, 0.07);
@@ -644,6 +630,19 @@
             background: linear-gradient(180deg, transparent, rgba(255,59,59,0.08), transparent);
             animation: scan-sweep 0.6s ease-out forwards;
             pointer-events: none;
+        }
+
+        /* Door or Home Assistant fault: same popup in amber, so it doesn't read as a refused PIN */
+        .access-popup.service-error {
+            color: #ffb300;
+            background: rgba(18, 11, 0, 0.93);
+            border-color: rgba(255, 179, 0, 0.6);
+            box-shadow: 0 0 28px rgba(255, 179, 0, 0.35), inset 0 0 18px rgba(255, 179, 0, 0.06);
+            text-shadow: 0 0 7px rgba(255, 179, 0, 0.7);
+            white-space: normal;
+            max-width: 88vw;
+            box-sizing: border-box;
+            text-align: center;
         }
 
         .access-popup.granted {

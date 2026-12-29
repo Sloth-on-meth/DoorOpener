@@ -1,3 +1,4 @@
+import sys
 from datetime import datetime, timezone
 from unittest.mock import MagicMock, patch
 
@@ -123,7 +124,7 @@ def test_oidc_callback_success_sets_session_and_redirects(monkeypatch):
     assert r.headers.get("Location", "").endswith("/")
 
 
-def test_oidc_logout_no_logout_url_returns_500(monkeypatch):
+def test_oidc_logout_no_logout_url_goes_home(monkeypatch):
     import app as app_module
 
     class _DummyOAuth:
@@ -139,7 +140,7 @@ def test_oidc_logout_no_logout_url_returns_500(monkeypatch):
     c = client_app()
     with patch("requests.get", return_value=mock_resp):
         r = c.get("/oidc/logout")
-        assert r.status_code == 500
+        assert r.status_code == 302 and r.headers["Location"] == "/?sso_logout=local"
 
 
 def test_battery_out_of_range_and_none_paths(monkeypatch):
@@ -176,6 +177,7 @@ def test_admin_logs_old_format_parsing(monkeypatch):
         c = client_app()
         with c.session_transaction() as s:
             s["admin_authenticated"] = True
+            s["admin_password_stamp"] = sys.modules["app"]._admin_password_stamp()
             s["admin_login_time"] = datetime.now(timezone.utc).isoformat()
         r = c.get("/admin/logs")
         assert r.status_code == 200
