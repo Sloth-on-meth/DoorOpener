@@ -24,8 +24,9 @@ charlie = 9012
 admin_password = change-me-to-a-real-password
 
 [server]
-# Port for the web server (default: 6532)
-# Can be overridden by DOOROPENER_PORT environment variable
+# Port for the web server (default: 6532). Only used when running without Docker (python app.py),
+# where the DOOROPENER_PORT environment variable overrides it.
+# In Docker this setting has no effect: set DOOROPENER_PORT in .env instead.
 port = 6532
 
 # Reverse proxies in front of the app whose X-Forwarded-For is trusted (0 = direct access).
@@ -73,8 +74,8 @@ client_secret = your_client_secret
 # Example for local dev: http://localhost:6532/oidc/callback
 redirect_uri = http://localhost:6532/oidc/callback
 
-# Optional: require this Authentik group to access admin dashboard
-# Leave empty to allow any authenticated user
+# Optional: SSO users in this Authentik group are logged in to the admin dashboard
+# Leave empty to give no SSO user admin access (the admin password still works)
 admin_group = dooropener-admins
 
 # Optional: group allowed to open the door via OIDC (no PIN)

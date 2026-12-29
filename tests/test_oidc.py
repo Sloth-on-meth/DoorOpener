@@ -1,3 +1,8 @@
+import time
+
+import pytest
+
+
 def make_client():
     from app import app as flask_app
 
@@ -25,12 +30,35 @@ def test_auth_status_with_session():
         s["oidc_authenticated"] = True
         s["oidc_user"] = "alice@example.com"
         s["oidc_groups"] = ["dooropener-users"]
+        s["oidc_exp"] = int(time.time()) + 3600
     resp = client.get("/auth/status")
     assert resp.status_code == 200
     data = resp.get_json()
     assert data["oidc_authenticated"] is True
     assert data["user"] == "alice@example.com"
     assert "dooropener-users" in data.get("groups", [])
+
+
+@pytest.mark.parametrize("exp", [1, None], ids=["expired", "no-expiry"])
+def test_auth_status_reports_expired_login_as_signed_out(monkeypatch, exp):
+    """The page must not offer "Open with SSO" when /open-door would refuse the login."""
+    import app as app_module
+
+    monkeypatch.setattr(app_module, "oauth", object())
+    monkeypatch.setattr(app_module, "require_pin_for_oidc", False)
+    client = make_client()
+    with client.session_transaction() as s:
+        s["oidc_authenticated"] = True
+        s["oidc_user"] = "alice@example.com"
+        s["oidc_groups"] = ["dooropener-users"]
+        s["oidc_exp"] = exp
+    data = client.get("/auth/status").get_json()
+    assert data["oidc_enabled"] is True
+    assert data["oidc_authenticated"] is False
+    assert data["user"] is None
+    assert data["groups"] == []
+    # The status check agrees with what the door itself does
+    assert client.post("/open-door", json={}).status_code == 401
 
 
 def test_open_door_pinless_oidc_allowed(monkeypatch):

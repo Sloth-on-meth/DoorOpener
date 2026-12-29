@@ -20,7 +20,7 @@ const setTimeout = fn => { timer = fn; return 1; };
 const clearTimeout = () => { timer = null; };
 const window = { navigator: {} };
 const DOOR_CONFIG = { easterEgg };
-let currentPin = '', isSubmitting = false, autoSubmitTimer = null;
+let currentPin = '', isSubmitting = false, autoSubmitTimer = null, blockCountdownTimer = null;
 function updatePinDisplay() {}
 function openDoor() { events.push('open:' + currentPin); currentPin = ''; }
 function triggerEasterEgg() { events.push('egg'); currentPin = ''; }

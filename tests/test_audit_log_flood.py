@@ -63,12 +63,11 @@ def test_blocked_admin_logins_cannot_flood_the_log(env):
     same_session = app_module.app.test_client()
     for _ in range(50):
         _post(same_session, {"password": "wrong"}, path="/admin/auth")
-    for _ in range(50):  # new session every time: the IP block catches these
+    for _ in range(50):  # new session every time
         _post(app_module.app.test_client(), {"password": "wrong"}, path="/admin/auth")
     assert len(entries) < 10
-    blocked = [e for e in entries if e["status"] == "ADMIN_SESSION_BLOCKED"]
+    blocked = [e for e in entries if e["status"] == "ADMIN_IP_BLOCKED"]
     assert len(blocked) == 1 and blocked[0]["user"] == "ADMIN" and blocked[0]["ip"] == "6.6.6.6"
-    assert _statuses(entries).count("ADMIN_IP_BLOCKED") == 1
 
 
 def test_the_next_entry_says_how_many_were_skipped(env):
