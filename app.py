@@ -171,28 +171,34 @@ config_path = os.path.join(os.path.dirname(__file__), "config.ini")
 config.read(config_path)
 
 
+# Held for a whole change -> save -> (on failure) roll back, so no other request sees or saves a change
+# that is about to be undone.
+_config_lock = threading.RLock()
+
+
 def set_config_option_and_save(section: str, option: str, value) -> None:
     """Set (or, with value=None, remove) one option and persist it.
 
-    If saving fails, the in-memory config is put back as it was before raising. Otherwise the
-    next unrelated save (another setting, a user migration) would silently write a change the
-    admin was told had failed.
+    If saving fails for any reason, the in-memory config is put back as it was before raising.
+    Otherwise the next unrelated save (another setting, a user migration) would silently write a
+    change the admin was told had failed.
     """
-    if not config.has_section(section):
-        config.add_section(section)
-    previous = config.get(section, option, fallback=None)
-    if value is None:
-        config.remove_option(section, option)
-    else:
-        config.set(section, option, value)
-    try:
-        save_config()
-    except OSError:
-        if previous is None:
+    with _config_lock:
+        if not config.has_section(section):
+            config.add_section(section)
+        previous = config.get(section, option, fallback=None)
+        if value is None:
             config.remove_option(section, option)
         else:
-            config.set(section, option, previous)
-        raise
+            config.set(section, option, value)
+        try:
+            save_config()
+        except Exception:
+            if previous is None:
+                config.remove_option(section, option)
+            else:
+                config.set(section, option, previous)
+            raise
 
 
 def save_config() -> None:
@@ -277,6 +283,16 @@ def verify_admin_password(candidate: str) -> bool:
     return hmac.compare_digest(candidate.encode("utf-8"), admin_password.encode("utf-8"))
 
 
+def _admin_password_stamp() -> str:
+    """Identifies the configured admin password; stored in admin sessions so changing it ends them.
+
+    Session cookies are signed but readable, so this is keyed with the secret key: a plain hash
+    would let anyone holding a cookie guess the password offline.
+    """
+    key = app.secret_key if isinstance(app.secret_key, bytes) else app.secret_key.encode("utf-8")
+    return hmac.new(key, b"admin-password-stamp:" + admin_password.encode("utf-8"), hashlib.sha256).hexdigest()
+
+
 # Server Configuration
 server_port = int(os.environ.get("DOOROPENER_PORT", config.getint("server", "port", fallback=6532)))
 test_mode = config.getboolean("server", "test_mode", fallback=False)
@@ -284,13 +300,18 @@ test_mode = config.getboolean("server", "test_mode", fallback=False)
 # Number of reverse proxies in front of the app whose X-Forwarded-* headers we trust. Every rate
 # limit keys on the client IP, so trusting more hops than actually exist lets any caller who can
 # reach the port directly pick their own IP via a forged X-Forwarded-For. 0 = no proxy (use the
-# socket address). Default 1 matches a single reverse proxy such as Traefik/nginx/Caddy.
+# socket address) and is the default, because the app itself listens on all interfaces. The Docker
+# image sets DOOROPENER_DEFAULT_TRUSTED_PROXIES=1: its port is meant to be reached through a single
+# reverse proxy such as Traefik/nginx/Caddy. It is only a default, so config.ini still overrides it.
 # Select the source first and parse only that value, so a bad INI entry can't break startup when
 # the environment override is valid.
 _env_proxies = os.environ.get("DOOROPENER_TRUSTED_PROXIES")
-TRUSTED_PROXIES = (
-    int(_env_proxies) if _env_proxies is not None else config.getint("server", "trusted_proxies", fallback=1)
-)
+if _env_proxies is not None:
+    TRUSTED_PROXIES = int(_env_proxies)
+else:
+    TRUSTED_PROXIES = config.getint(
+        "server", "trusted_proxies", fallback=int(os.environ.get("DOOROPENER_DEFAULT_TRUSTED_PROXIES", "0"))
+    )
 if TRUSTED_PROXIES > 0:
     app.wsgi_app = ProxyFix(app.wsgi_app, x_for=TRUSTED_PROXIES, x_proto=TRUSTED_PROXIES, x_host=TRUSTED_PROXIES)
 if test_mode:
@@ -774,7 +795,13 @@ def record_global_failure(primary_ip=None, session_id=None, now=None):
 
 
 def next_block_duration(key):
-    """Block length for `key`: BLOCK_TIME doubled per previous consecutive block, capped at 24h."""
+    """Block length for `key`: BLOCK_TIME doubled per previous consecutive block, capped at 24h.
+
+    Callers also clear the failure counter, so the client starts with a fresh set of attempts once
+    the block ends instead of being blocked again, for twice as long, by a single typo.
+    A session block must not clear the IP counter: a client that drops its cookie after every
+    session block would then never reach the IP limit. An IP block clears both.
+    """
     strikes = block_strikes[key]
     block_strikes[key] = strikes + 1
     return min(BLOCK_TIME * (2 ** min(strikes, 10)), MAX_BLOCK_TIME)
@@ -1257,12 +1284,15 @@ def open_door():
             if session_failed_attempts[session_id] >= SESSION_MAX_ATTEMPTS:
                 duration = next_block_duration(session_id)
                 session_blocked_until[session_id] = now + duration
+                session_failed_attempts[session_id] = 0
                 # Also persist in signed session cookie so block applies across workers
                 session["blocked_until_ts"] = (get_current_time() + duration).timestamp()
                 reason = f"Invalid PIN. Session blocked for {_minutes(duration)} minutes"
             elif ip_failed_attempts[identifier] >= MAX_ATTEMPTS:
                 duration = next_block_duration(identifier)
                 ip_blocked_until[identifier] = now + duration
+                ip_failed_attempts[identifier] = 0
+                session_failed_attempts[session_id] = 0
                 reason = f"Invalid PIN. Access blocked for {_minutes(duration)} minutes"
             else:
                 reason = "Invalid PIN"
@@ -1465,6 +1495,7 @@ def oidc_callback():
             session["admin_login_time"] = get_current_time().isoformat()
             session["admin_user"] = user
             session["admin_csrf_token"] = secrets.token_hex(32)
+            session["admin_password_stamp"] = _admin_password_stamp()
 
         # All users are redirected to the home page after login.
         return redirect(url_for("index"))
@@ -1564,6 +1595,7 @@ def admin_auth():
         session["admin_authenticated"] = True
         session["admin_login_time"] = now.isoformat()
         session["admin_csrf_token"] = secrets.token_hex(32)
+        session["admin_password_stamp"] = _admin_password_stamp()
         _warn_if_secure_cookie_over_http()
 
         # Set session to be permanent if remember_me is checked
@@ -1596,10 +1628,13 @@ def admin_auth():
         if session_failed_attempts[session_id] >= SESSION_MAX_ATTEMPTS:
             duration = next_block_duration(session_id)
             session_blocked_until[session_id] = now + duration
+            session_failed_attempts[session_id] = 0
             details = f"Invalid admin password. Session blocked for {_minutes(duration)} minutes"
         elif ip_failed_attempts[identifier] >= SESSION_MAX_ATTEMPTS:
             duration = next_block_duration(identifier)
             ip_blocked_until[identifier] = now + duration
+            ip_failed_attempts[identifier] = 0
+            session_failed_attempts[session_id] = 0
             details = f"Invalid admin password. IP blocked for {_minutes(duration)} minutes"
         else:
             details = "Invalid admin password"
@@ -2032,7 +2067,7 @@ def _revoke_admin_session():
 
 
 def _clear_admin_session():
-    for key in ("admin_authenticated", "admin_login_time", "admin_csrf_token", "admin_user"):
+    for key in ("admin_authenticated", "admin_login_time", "admin_csrf_token", "admin_user", "admin_password_stamp"):
         session.pop(key, None)
 
 
@@ -2041,9 +2076,13 @@ def _admin_session_valid() -> bool:
 
     The age is measured from the server-recorded login time: ADMIN_SESSION_MAX_AGE normally,
     ADMIN_REMEMBER_MAX_AGE for a "remember me" login. A session with a missing, unparsable or
-    future-dated login time is treated as expired, and an expired one is cleared.
+    future-dated login time is treated as expired, and an expired one is cleared. So is a session
+    started under a different admin password, or one from before sessions recorded that.
     """
     if not session.get("admin_authenticated"):
+        return False
+    if not hmac.compare_digest(session.get("admin_password_stamp", ""), _admin_password_stamp()):
+        _clear_admin_session()
         return False
     if _session_fingerprint() in _revoked_admin_sessions:
         _clear_admin_session()
@@ -2331,14 +2370,15 @@ def admin_users_delete(username: str):
 
 def _remove_config_pin(username: str) -> bool:
     """Remove a user from config.ini [pins]. False (and nothing changed) if it can't be saved."""
-    try:
-        if config.has_option("pins", username):
-            set_config_option_and_save("pins", username, None)
-    except Exception as e:
-        logger.warning(f"Failed to remove {username} from config.ini: {e}")
-        return False
-    user_pins.pop(username, None)
-    return True
+    with _config_lock:
+        try:
+            if config.has_option("pins", username):
+                set_config_option_and_save("pins", username, None)
+        except Exception as e:
+            logger.warning(f"Failed to remove {username} from config.ini: {e}")
+            return False
+        user_pins.pop(username, None)
+        return True
 
 
 @app.route("/admin/users/<username>/migrate", methods=["POST"])

@@ -74,6 +74,8 @@ docker compose up -d
 
 The published image is multi-architecture (`linux/amd64` and `linux/arm64`), so the same compose file works on an ARM64 board, such as a Raspberry Pi running a 64-bit OS. 32-bit ARM systems (`linux/arm/v7`) are not supported.
 
+Image tags: `latest` is the newest release, `v1.15.1` and similar pin one release, and `main` is the newest merged code that has not been released yet.
+
 Then open `http://localhost:6532` on the Docker host, or the URL configured on your reverse proxy. The port is published on `127.0.0.1` by default; see `DOOROPENER_BIND` below if you need it reachable directly.
 
 ### Build locally
@@ -95,6 +97,8 @@ pip install -r requirements.txt
 python app.py
 ```
 
+Clients are assumed to connect directly, so `X-Forwarded-*` headers are ignored. If you put a reverse proxy in front, set `trusted_proxies = 1` under `[server]` in `config.ini`; otherwise all visitors share the proxy's IP and its rate limit.
+
 To run the tests: `pip install -r requirements-dev.txt && pytest`.
 
 ---
@@ -107,7 +111,7 @@ To run the tests: `pip install -r requirements-dev.txt && pytest`.
 FLASK_SECRET_KEY=<64 hex chars>   # required, min 16 chars; python -c "import secrets; print(secrets.token_hex(32))"
 DOOROPENER_PORT=6532          # default 6532
 DOOROPENER_BIND=127.0.0.1     # interface docker-compose publishes the port on (keep local behind a reverse proxy)
-DOOROPENER_TRUSTED_PROXIES=1  # reverse proxies whose X-Forwarded-For is trusted; 0 if clients connect directly
+DOOROPENER_TRUSTED_PROXIES=1  # reverse proxies whose X-Forwarded-For is trusted; 0 if clients connect directly (default 1 in Docker, otherwise 0)
 TZ=Europe/Amsterdam           # default UTC
 PUID=1000                     # aligns container user to your host user
 PGID=1000
@@ -274,7 +278,9 @@ The password was accepted but your browser did not keep the login session. This 
 
 ## Easter Egg
 
-Type `6767` on the keypad to trigger a full-screen 6-7 animation with confetti, an 8-bit fanfare, and haptic feedback.
+Type `6767` on the keypad and wait 2 seconds to trigger a full-screen 6-7 animation with confetti, an 8-bit fanfare, and haptic feedback.
+
+PINs that start with `6767` still work: keep typing and the animation doesn't play. If someone's PIN is exactly `6767`, they press ✓ (or Enter) before the animation starts.
 
 Enable in `config.ini`:
 

@@ -4,6 +4,7 @@ logs, keypad auto-submit timing and the OIDC configuration check."""
 import json
 import os
 import re
+import time
 from configparser import RawConfigParser
 from types import SimpleNamespace
 
@@ -152,6 +153,31 @@ def test_copied_admin_cookie_stops_working_after_logout(env, how):
     assert use_copy() == 401
 
 
+@pytest.mark.parametrize("remember_me", [False, True])
+def test_changing_the_admin_password_ends_existing_admin_sessions(env, remember_me):
+    client = env.app.app.test_client()
+    client.post("/admin/auth", json={"password": "testpass", "remember_me": remember_me})
+    assert client.get("/admin/users").status_code == 200
+
+    env.mp.setattr(env.app, "admin_password", "a-new-password")
+    assert client.get("/admin/users").status_code == 401
+    assert client.get("/admin/check-auth").get_json()["authenticated"] is False
+    # Ended for good: putting the old password back does not revive the browser's session.
+    env.mp.setattr(env.app, "admin_password", "testpass")
+    assert client.get("/admin/users").status_code == 401
+
+    env.mp.setattr(env.app, "admin_password", "a-new-password")
+    assert client.post("/admin/auth", json={"password": "a-new-password"}).status_code == 200
+    assert client.get("/admin/users").status_code == 200
+
+
+def test_admin_session_without_a_password_stamp_is_rejected(env):
+    # Cookies issued before the stamp existed can't be tied to the current password.
+    with env.client.session_transaction() as s:
+        del s["admin_password_stamp"]
+    assert env.client.get("/admin/users").status_code == 401
+
+
 def test_unreadable_revocation_file_does_not_break_startup(env):
     (env.tmp / "revoked.json").write_text("not json")
     assert env.app._load_revoked_sessions() == {}
@@ -187,6 +213,38 @@ def test_deleting_a_half_migrated_user_never_revives_the_config_pin(half_migrate
     e.make_writable()
     assert e.client.delete("/admin/users/alice", headers=e.csrf).status_code == 200
     assert e.app.get_effective_user_pins() == {} and not e.cfg.has_option("pins", "alice")
+
+
+def test_failed_config_removal_is_rolled_back_for_any_error(half_migrated):
+    e = half_migrated
+
+    def fail():
+        raise UnicodeEncodeError("utf-8", "x", 0, 1, "surrogates not allowed")
+
+    e.mp.setattr(e.app, "save_config", fail)
+    codes = [e.client.delete("/admin/users/alice", headers=e.csrf).status_code for _ in range(2)]
+    assert codes == [409, 409] and e.cfg.has_option("pins", "alice")
+
+
+def test_overlapping_deletes_cannot_skip_a_failing_config_save(half_migrated):
+    import threading
+
+    e = half_migrated
+    saving = threading.Event()
+
+    def slow_fail():
+        saving.set()
+        time.sleep(0.3)  # the option is gone from memory here; the other request must not see that
+        raise OSError(30, "Read-only file system")
+
+    e.mp.setattr(e.app, "save_config", slow_fail)
+    results = []
+    first = threading.Thread(target=lambda: results.append(e.app._remove_config_pin("alice")))
+    first.start()
+    assert saving.wait(5)
+    results.append(e.app._remove_config_pin("alice"))
+    first.join(5)
+    assert results == [False, False] and "alice" in e.app.user_pins
 
 
 # --- rotated logs -----------------------------------------------------------------------------
