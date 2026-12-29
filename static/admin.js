@@ -421,7 +421,8 @@
     }
 
     async function turnLogPage(direction) {
-        logOffset = Math.max(0, logPage.offset + direction * LOG_PAGE_SIZE);
+        // From the requested page, not the one on screen: that may still show the previous filter.
+        logOffset = Math.max(0, logOffset + direction * LOG_PAGE_SIZE);
         await loadLogs();
         document.getElementById('logCategories').scrollIntoView({ block: 'start' });
     }
