@@ -742,7 +742,13 @@ def record_global_failure(primary_ip=None, session_id=None, now=None):
 
 
 def next_block_duration(key):
-    """Block length for `key`: BLOCK_TIME doubled per previous consecutive block, capped at 24h."""
+    """Block length for `key`: BLOCK_TIME doubled per previous consecutive block, capped at 24h.
+
+    Callers also clear the failure counter, so the client starts with a fresh set of attempts once
+    the block ends instead of being blocked again, for twice as long, by a single typo.
+    A session block must not clear the IP counter: a client that drops its cookie after every
+    session block would then never reach the IP limit. An IP block clears both.
+    """
     strikes = block_strikes[key]
     block_strikes[key] = strikes + 1
     return min(BLOCK_TIME * (2 ** min(strikes, 10)), MAX_BLOCK_TIME)
@@ -1245,12 +1251,15 @@ def open_door():
             if session_failed_attempts[session_id] >= SESSION_MAX_ATTEMPTS:
                 duration = next_block_duration(session_id)
                 session_blocked_until[session_id] = now + duration
+                session_failed_attempts[session_id] = 0
                 # Also persist in signed session cookie so block applies across workers
                 session["blocked_until_ts"] = (get_current_time() + duration).timestamp()
                 reason = f"Invalid PIN. Session blocked for {_minutes(duration)} minutes"
             elif ip_failed_attempts[identifier] >= MAX_ATTEMPTS:
                 duration = next_block_duration(identifier)
                 ip_blocked_until[identifier] = now + duration
+                ip_failed_attempts[identifier] = 0
+                session_failed_attempts[session_id] = 0
                 reason = f"Invalid PIN. Access blocked for {_minutes(duration)} minutes"
             else:
                 reason = "Invalid PIN"
@@ -1590,10 +1599,13 @@ def admin_auth():
         if session_failed_attempts[session_id] >= SESSION_MAX_ATTEMPTS:
             duration = next_block_duration(session_id)
             session_blocked_until[session_id] = now + duration
+            session_failed_attempts[session_id] = 0
             details = f"Invalid admin password. Session blocked for {_minutes(duration)} minutes"
         elif ip_failed_attempts[identifier] >= SESSION_MAX_ATTEMPTS:
             duration = next_block_duration(identifier)
             ip_blocked_until[identifier] = now + duration
+            ip_failed_attempts[identifier] = 0
+            session_failed_attempts[session_id] = 0
             details = f"Invalid admin password. IP blocked for {_minutes(duration)} minutes"
         else:
             details = "Invalid admin password"
