@@ -218,7 +218,7 @@ const fetch = async (url) => {
   if (scenario.network === 'throw') throw new Error('offline');
   return { ok: scenario.ok, json: async () => scenario.body };
 };
-const fill = new Function('fetch', src + '; return fillGeneratedPin;')(fetch);
+const fill = new Function('adminFetch', src + '; return fillGeneratedPin;')(fetch);
 const sel = scenario.selector || '#um_pin';
 fill(card, scenario.selector).then(() => console.log(JSON.stringify({
   value: els[sel].value, type: els[sel].type, hint: els['#um_pin_hint'].textContent, calls,
@@ -291,7 +291,7 @@ const els = {
 const card = { querySelector: (sel) => els[sel] };
 const pending = [];
 const fetch = () => new Promise((resolve) => pending.push(resolve));
-const fill = new Function('fetch', src + '; return fillGeneratedPin;')(fetch);
+const fill = new Function('adminFetch', src + '; return fillGeneratedPin;')(fetch);
 const respond = (i, body, ok = true) => pending[i]({ ok, json: async () => body });
 const tick = () => new Promise((r) => setTimeout(r, 5));
 (async () => {
