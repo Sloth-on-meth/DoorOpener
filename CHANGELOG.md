@@ -15,6 +15,7 @@
 
 ### 🐛 Bug Fixes
 - **A door that is missing or unavailable in Home Assistant is reported as a failure**, not logged as "Door opened".
+- **A Home Assistant fault shows "SERVICE_ERROR" with the reason on the keypad**, not "ACCESS_DENIED", so people don't think their PIN is wrong.
 - **Users migrated while `config.ini` is read-only can be edited and deactivated.** Deleting one is refused while its old PIN is still in `config.ini`, since that PIN would start working again.
 - **The dashboard includes rotated log files**, so history no longer drops to zero every 1 MB. The log table shows the newest 5000 entries. Clearing logs covers the rotated files too.
 - **The keypad waits 2 seconds before submitting on its own** (was 0.7), so a pause while typing a longer PIN doesn't count as a wrong attempt. Eight digits still submit right away.
