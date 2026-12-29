@@ -124,7 +124,7 @@ def test_popup_shows_the_server_message_as_text():
     with open(os.path.join(ROOT, "static", "index.js"), encoding="utf-8") as f:
         src = _fn(f.read(), "showAccessPopup")
     assert re.findall(r"innerHTML = (.*);", src) == [
-        "'<span class=\"scan-line\"></span>' + escapeHtml(text).replace('\\n', '<br>')",
+        "'<span class=\"scan-line\"></span>' + escapeHtml(text).replace(/\\n/g, '<br>')",
         "''",
     ]
 

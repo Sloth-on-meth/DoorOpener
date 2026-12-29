@@ -647,7 +647,7 @@
             const speed = granted ? { line1: 48, gap: 160, line2: 42 } : { line1: 40, gap: 120, line2: 35 };
             // The message comes from the server and may hold a user's name, so it only goes in as text.
             const show = text => {
-                popup.innerHTML = '<span class="scan-line"></span>' + escapeHtml(text).replace('\n', '<br>');
+                popup.innerHTML = '<span class="scan-line"></span>' + escapeHtml(text).replace(/\n/g, '<br>');
             };
             const type = (before, line, ms, done) => {
                 let i = 0;
