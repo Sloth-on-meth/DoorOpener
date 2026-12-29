@@ -1,6 +1,6 @@
 [![CI](https://github.com/Sloth-on-meth/DoorOpener/actions/workflows/ci.yml/badge.svg?branch=main)](https://github.com/Sloth-on-meth/DoorOpener/actions/workflows/ci.yml)
 [![Docker Build](https://github.com/Sloth-on-meth/DoorOpener/actions/workflows/docker-build.yml/badge.svg?branch=main)](https://github.com/Sloth-on-meth/DoorOpener/actions/workflows/docker-build.yml)
-![Version 1.15.1](https://img.shields.io/badge/version-1.15.1-blue?style=flat-square)
+![Version 1.16.0](https://img.shields.io/badge/version-1.16.0-blue?style=flat-square)
 [![ko-fi](https://ko-fi.com/img/githubbutton_sm.svg)](https://ko-fi.com/Q5Q81T7CVO)
 
 <details>
@@ -74,7 +74,7 @@ docker compose up -d
 
 The published image is multi-architecture (`linux/amd64` and `linux/arm64`), so the same compose file works on an ARM64 board, such as a Raspberry Pi running a 64-bit OS. 32-bit ARM systems (`linux/arm/v7`) are not supported.
 
-Image tags: `latest` is the newest release, `v1.15.1` and similar pin one release, and `main` is the newest merged code that has not been released yet.
+Image tags: `latest` is the newest release, `v1.16.0` and similar pin one release, and `main` is the newest merged code that has not been released yet.
 
 Then open `http://localhost:6532` on the Docker host, or the URL configured on your reverse proxy. The port is published on `127.0.0.1` by default; see `DOOROPENER_BIND` below if you need it reachable directly.
 

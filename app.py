@@ -56,7 +56,7 @@ try:
 except Exception:
     OAuth = None
 
-APP_VERSION = "1.15.1"
+APP_VERSION = "1.16.0"
 
 # Values that must never be used as a signing key: anything in a public repo or example file
 # lets an attacker forge session cookies (including admin_authenticated=True).

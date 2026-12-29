@@ -1,4 +1,4 @@
-## Unreleased
+## v[1.16.0] - 2026-12-29
 
 ### ⚠️ Upgrade notes
 - **The app refuses to start if `switch_entity` is not a `switch.`, `lock.`, `input_boolean.` or `group.` entity.** Other types never worked: Home Assistant accepted the call and did nothing.
@@ -35,6 +35,19 @@
 - **A locked-out admin sees "Too many failed attempts"** on the login page. It said "Invalid admin password" even when the password was right.
 - **The Add User dialog stays open when saving fails**, for example on a PIN that is already in use. It shows the error and keeps what you typed.
 - **Requests with the wrong type of value get a `400`.** A numeric admin password caused a `500`, and `"active": "false"` (text instead of `false`) left a user active. The same check covers the other admin forms and the problem report.
+
+### ✨ Features
+- **Statistics tab in the admin page:** the last 14 days, time of day, a weekday-by-hour heatmap, most active users and security blocks. Test-mode entries are left out of the numbers.
+- **Admin logs are split into Door, Security, Admin and System**, with a readable label for each event.
+- **The keypad has a button to show the typed PIN**, and says when the device is offline or the server has a problem. The typed PIN is kept so you can retry.
+- **Edit User can generate a PIN**, like Add User.
+- **The keypad and the admin dialogs work better with a keyboard and a screen reader.**
+
+### 🔒 Reliability
+- **A full disk no longer empties `users.json`.** Saves check for free space first, and backups are kept in the log folder.
+- **The app no longer hangs on battery polling** when Home Assistant doesn't answer.
+- **Repeated refused requests can't push real entries out of the audit log.** Changes to the notice, test mode and background are now logged too.
+- **Updates to the app's scripts and styles load right away** instead of running old scripts from the browser's cache.
 
 ### 🛠️ Technical
 - **Removed an unused 4 MB file (`static/background.jpg`) and resized the app icons** to the 192x192 and 512x512 the manifest declares; both used to point at one 1.1 MB 1024x1024 image. Uploaded and default backgrounds are unaffected.
