@@ -351,7 +351,7 @@ console.log(JSON.stringify({ toasts, replaced }));
 def test_keypad_explains_a_local_only_logout_once(query, replaced):
     js = (Path(__file__).parent.parent / "static" / "index.js").read_text(encoding="utf-8")
     start = js.index("function showLogoutNotice(")
-    src = js[start : js.index("function _compareVersions(", start)]
+    src = js[start : js.index("function setKeypadDisabled(", start)]
     res = subprocess.run(
         ["node", "-e", LOGOUT_NOTICE_HARNESS],
         input=json.dumps({"src": src, "href": f"https://door.example/{query}"}),

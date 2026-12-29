@@ -31,7 +31,7 @@ jobs:
       - name: Checkout repository
         uses: actions/checkout@v4
 
-      # The keypad compares APP_VERSION with the latest release tag, so publishing a release without
+      # The admin page compares APP_VERSION with the latest release tag, so publishing a release without
       # bumping it shows "Update available" forever to people who are already up to date.
       - name: Check that APP_VERSION matches the release tag
         if: github.event_name == 'release'

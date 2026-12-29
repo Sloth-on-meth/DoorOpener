@@ -445,42 +445,6 @@
             window.history.replaceState(null, '', url.pathname + url.search + url.hash);
         }
 
-        function _compareVersions(a, b) {
-            const pa = a.split('.').map(Number);
-            const pb = b.split('.').map(Number);
-            for (let i = 0; i < Math.max(pa.length, pb.length); i++) {
-                const diff = (pa[i] || 0) - (pb[i] || 0);
-                if (diff !== 0) return diff;
-            }
-            return 0;
-        }
-
-        function checkForUpdate(currentVersion) {
-            if (!currentVersion || sessionStorage.getItem('updateChecked')) return;
-            sessionStorage.setItem('updateChecked', '1');
-            fetch('https://api.github.com/repos/Sloth-on-meth/DoorOpener/releases/latest', { cache: 'no-store' })
-                .then(r => r.ok ? r.json() : null)
-                .then(data => {
-                    if (!data || !data.tag_name) return;
-                    const latest = data.tag_name.replace(/^v/, '');
-                    if (_compareVersions(latest, currentVersion) > 0) {
-                        const container = document.getElementById('toast-container');
-                        if (!container) return;
-                        const t = document.createElement('div');
-                        t.className = 'toast info';
-                        const a = document.createElement('a');
-                        a.href = data.html_url || 'https://github.com/Sloth-on-meth/DoorOpener/releases';
-                        a.target = '_blank';
-                        a.rel = 'noopener noreferrer';
-                        a.textContent = `Update available: v${latest}`;
-                        t.appendChild(a);
-                        container.appendChild(t);
-                        setTimeout(() => t.classList.add('show'), 10);
-                    }
-                })
-                .catch(() => {});
-        }
-
         function setKeypadDisabled(disabled) {
             document.querySelectorAll('.keypad-btn').forEach(btn => {
                 btn.disabled = disabled;
@@ -773,9 +737,6 @@
                 else startBatteryPolling();
             });
             if (!document.hidden) startBatteryPolling();
-
-            // Check for a newer release on GitHub (non-blocking, once per session)
-            checkForUpdate(DOOR_CONFIG.appVersion);
 
             showLogoutNotice();
 
