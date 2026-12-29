@@ -272,7 +272,7 @@
 
                         // Play failure sound and enhanced vibration
                         playFailureSound();
-                        showAccessPopup('accessDeniedPopup', null, data && data.message ? data.message : 'Access Denied');
+                        showFailedOpen(status, data);
                         flashContainer('deny');
                         if (window.navigator.vibrate) {
                             // Enhanced failure vibration pattern: strong buzz with pauses
@@ -338,7 +338,7 @@
                         submitBtn.style.background = 'linear-gradient(135deg, #dc3545, #c82333)';
                         submitBtn.textContent = '✗';
                         playFailureSound();
-                        showAccessPopup('accessDeniedPopup', null, data && data.message ? data.message : 'Access Denied');
+                        showFailedOpen(status, data);
                         flashContainer('deny');
                         if (window.navigator.vibrate) window.navigator.vibrate([200, 100, 200, 100, 300]);
                         onDoorFailure();
@@ -637,11 +637,26 @@
             setTimeout(() => c.classList.remove('flash-grant', 'flash-deny'), 1400);
         }
 
+        // A 5xx answer means the door or Home Assistant failed, not that the PIN was refused.
+        function showFailedOpen(status, data) {
+            const message = data && data.message;
+            if (status >= 500) {
+                showAccessPopup('serviceErrorPopup', null, message || 'The door did not open');
+            } else {
+                showAccessPopup('accessDeniedPopup', null, message || 'Access Denied');
+            }
+        }
+
         function showAccessPopup(id, name, errorMsg) {
             const popup = document.getElementById(id);
             if (!popup) return;
             clearInterval(popup._typeInterval);
             clearInterval(popup._blinkInterval);
+            clearTimeout(popup._hideTimer); // left over from the previous attempt
+            // The popups share one spot, so a quick retry must not draw over the previous result
+            document.querySelectorAll('.access-popup').forEach(other => {
+                if (other !== popup) other.style.display = 'none';
+            });
 
             popup.style.display = 'block';
             setTimeout(() => popup.classList.add('visible'), 10);
@@ -679,8 +694,8 @@
                         }
                     }
                 }, 48);
-            } else if (id === 'accessDeniedPopup') {
-                const line1 = '✕ ACCESS_DENIED';
+            } else {
+                const line1 = id === 'serviceErrorPopup' ? '! SERVICE_ERROR' : '✕ ACCESS_DENIED';
                 const line2 = errorMsg ? '> ' + errorMsg.toUpperCase() : null;
                 const sl = '<span class="scan-line"></span>';
                 let i = 0;
@@ -710,12 +725,13 @@
                 }, 40);
             }
 
-            const hideDelay = id === 'accessGrantedPopup' ? 2800 : 2200;
-            setTimeout(() => {
+            // The service message is longer, so it needs more time to type out and be read
+            const hideDelay = { accessGrantedPopup: 2800, serviceErrorPopup: 4500 }[id] || 2200;
+            popup._hideTimer = setTimeout(() => {
                 clearInterval(popup._typeInterval);
                 clearInterval(popup._blinkInterval);
                 popup.classList.remove('visible');
-                setTimeout(() => {
+                popup._hideTimer = setTimeout(() => {
                     popup.style.display = 'none';
                     popup.innerHTML = '';
                 }, 400);
