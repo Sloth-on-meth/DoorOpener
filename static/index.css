@@ -646,6 +646,19 @@
             pointer-events: none;
         }
 
+        /* Door or Home Assistant fault: same popup in amber, so it doesn't read as a refused PIN */
+        .access-popup.service-error {
+            color: #ffb300;
+            background: rgba(18, 11, 0, 0.93);
+            border-color: rgba(255, 179, 0, 0.6);
+            box-shadow: 0 0 28px rgba(255, 179, 0, 0.35), inset 0 0 18px rgba(255, 179, 0, 0.06);
+            text-shadow: 0 0 7px rgba(255, 179, 0, 0.7);
+            white-space: normal;
+            max-width: 88vw;
+            box-sizing: border-box;
+            text-align: center;
+        }
+
         .access-popup.granted {
             font-family: 'Courier New', Courier, monospace;
             font-size: 1rem;

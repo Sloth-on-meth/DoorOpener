@@ -140,6 +140,8 @@ def test_admin_group_member_also_gets_an_admin_session(env):
         assert s["admin_user"] == "alice@example.com"
         assert s["admin_csrf_token"] and s["admin_login_time"]
     assert client.get("/admin/check-auth").get_json()["authenticated"] is True
+    env.monkeypatch.setattr(env.app, "admin_password", "a-new-password")
+    assert client.get("/admin/check-auth").get_json()["authenticated"] is False
 
 
 def test_user_group_member_is_not_an_admin(env):
