@@ -119,7 +119,7 @@
         </div>
     </div>
 
-    <script nonce="{{ csp_nonce }}">window.DOOR_CONFIG = { appVersion: {{ app_version|tojson }}, easterEgg: {{ (easter_egg_enabled|default(false))|tojson }}, pushbullet: {{ (pushbullet_enabled|default(false))|tojson }} };</script>
+    <script nonce="{{ csp_nonce }}">window.DOOR_CONFIG = { easterEgg: {{ (easter_egg_enabled|default(false))|tojson }}, pushbullet: {{ (pushbullet_enabled|default(false))|tojson }} };</script>
     <script src="/static/index.js"></script>
 </body>
 

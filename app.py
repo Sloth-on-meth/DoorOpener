@@ -733,13 +733,15 @@ def add_security_headers(response):
     response.headers["Cross-Origin-Opener-Policy"] = "same-origin"
 
     nonce = getattr(g, "csp_nonce", "")
+    # Only the admin page checks GitHub for a newer release
+    connect_src = "'self' https://api.github.com" if request.path == "/admin" else "'self'"
     response.headers["Content-Security-Policy"] = (
         "default-src 'self'; "
         f"script-src 'self' 'nonce-{nonce}'; "
         f"style-src 'self' 'nonce-{nonce}'; "
         "img-src 'self' data:; "
         "font-src 'self'; "
-        "connect-src 'self' https://api.github.com; "
+        f"connect-src {connect_src}; "
         "object-src 'none'; base-uri 'none'; frame-ancestors 'none'"
     )
 
@@ -867,7 +869,6 @@ def index():
         oidc_enabled=bool(oauth),
         require_pin_for_oidc=require_pin_for_oidc,
         easter_egg_enabled=easter_egg_enabled,
-        app_version=APP_VERSION,
         csp_nonce=g.csp_nonce,
         page_title=page_title,
         notice=notice,
