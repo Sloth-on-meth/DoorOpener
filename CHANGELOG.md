@@ -16,6 +16,7 @@
 - **Users migrated while `config.ini` is read-only can be edited and deactivated.** Deleting one is refused while its old PIN is still in `config.ini`, since that PIN would start working again.
 - **The dashboard includes rotated log files**, so history no longer drops to zero every 1 MB. The log table shows the newest 5000 entries. Clearing logs covers the rotated files too.
 - **The keypad waits 2 seconds before submitting on its own** (was 0.7), so a pause while typing a longer PIN doesn't count as a wrong attempt. Eight digits still submit right away.
+- **The keypad stays locked until the lockout countdown ends.** It used to unlock about a second in, and a physical keyboard was never locked.
 - **PINs starting with `6767` can be typed with `67mode` on.** The animation cleared the keypad at the fourth digit; it now plays only after a 2-second pause on exactly `6767`. A PIN that is exactly `6767` needs ✓ or Enter.
 - **Enabling OIDC with missing settings logs an error** naming them, instead of silently hiding the SSO button.
 - **A locked-out admin sees "Too many failed attempts"** on the login page. It said "Invalid admin password" even when the password was right.
