@@ -435,6 +435,16 @@
             }
         }
 
+        // /oidc/logout lands here with ?sso_logout=local when only the DoorOpener session could be ended.
+        function showLogoutNotice() {
+            const url = new URL(window.location.href);
+            if (url.searchParams.get('sso_logout') !== 'local') return;
+            showStatus('Logged out here. You may still be signed in at your SSO provider.', 'success');
+            // Drop the parameter so a reload doesn't repeat the message
+            url.searchParams.delete('sso_logout');
+            window.history.replaceState(null, '', url.pathname + url.search + url.hash);
+        }
+
         function _compareVersions(a, b) {
             const pa = a.split('.').map(Number);
             const pb = b.split('.').map(Number);
@@ -766,6 +776,8 @@
 
             // Check for a newer release on GitHub (non-blocking, once per session)
             checkForUpdate(DOOR_CONFIG.appVersion);
+
+            showLogoutNotice();
 
             // Query authentication status for OIDC UX
             fetch('/auth/status', { credentials: 'same-origin', cache: 'no-store' })

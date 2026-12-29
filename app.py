@@ -2525,46 +2525,25 @@ def admin_users_migrate_all():
 
 @app.route("/oidc/logout")
 def oidc_logout():
-    """Logout from OIDC and clear session"""
+    """Log out locally, then at the OIDC provider when it can be reached."""
     _revoke_admin_session()
-    if oauth:
-        try:
-            # Clear the local session
-            session.clear()
-
-            # Fetch the .well-known configuration
-            well_known_url = f"{oidc_issuer}/.well-known/openid-configuration"
-            response = requests.get(well_known_url, timeout=10)
-            if response.status_code == 200:
-                config = response.json()
-                logout_url = config.get("end_session_endpoint")
-                if logout_url:
-                    # Redirect to the OIDC provider's logout endpoint
-                    return redirect(f"{logout_url}?redirect_uri={url_for('index', _external=True)}")
-                else:
-                    logger.error("Logout URL not found in .well-known configuration")
-                    return (
-                        jsonify({"status": "error", "message": "Logout URL not found"}),
-                        500,
-                    )
-            else:
-                logger.error(f"Failed to fetch .well-known configuration: {response.status_code}")
-                return (
-                    jsonify(
-                        {
-                            "status": "error",
-                            "message": "Failed to fetch OIDC configuration",
-                        }
-                    ),
-                    500,
-                )
-        except Exception as e:
-            logger.error(f"Error during OIDC logout: {e}")
-            return jsonify({"status": "error", "message": "Failed to logout"}), 500
-    else:
-        # If OIDC is not enabled, just clear the session
-        session.clear()
+    session.clear()
+    if not oauth:
         return redirect(url_for("index"))
+    try:
+        well_known_url = f"{oidc_issuer}/.well-known/openid-configuration"
+        response = requests.get(well_known_url, timeout=5)
+        if response.status_code == 200:
+            logout_url = response.json().get("end_session_endpoint")
+            if logout_url:
+                return redirect(f"{logout_url}?redirect_uri={url_for('index', _external=True)}")
+            logger.error("Logout URL not found in .well-known configuration")
+        else:
+            logger.error(f"Failed to fetch .well-known configuration: {response.status_code}")
+    except Exception as e:
+        logger.error(f"Error during OIDC logout: {e}")
+    # The local session is gone either way; the keypad page explains that the provider's may not be.
+    return redirect(url_for("index", sso_logout="local"))
 
 
 @app.route("/health", methods=["GET"])

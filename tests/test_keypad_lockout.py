@@ -51,7 +51,8 @@ const document = {
     addEventListener: (type, fn) => { (handlers[type] = handlers[type] || []).push(fn); },
 };
 const navigator = { onLine: true };
-const window = { navigator, addEventListener: (t, fn) => document.addEventListener(t, fn), location: {} };
+const location = { href: 'https://door.test/' };
+const window = { navigator, addEventListener: (t, fn) => document.addEventListener(t, fn), location };
 const storage = { getItem: () => '1', setItem() {} };
 const fetch = async (url) => {
     if (url !== '/open-door') return { ok: true, status: 200, json: async () => ({}) };
