@@ -31,6 +31,7 @@
 - **One typo after a lockout no longer locks the keypad again for twice as long.** The failure count was only cleared by a correct PIN, so every wrong PIN after the first lockout doubled it (5, 10, 20, 40 minutes). A lockout now clears the count, so one typo afterwards is just a typo. Repeated rounds of wrong PINs still make the lockouts longer.
 - **Enabling OIDC with missing settings logs an error** naming them, instead of silently hiding the SSO button.
 - **A locked-out admin sees "Too many failed attempts"** on the login page. It said "Invalid admin password" even when the password was right.
+- **The Add User dialog stays open when saving fails**, for example on a PIN that is already in use. It shows the error and keeps what you typed.
 
 ### 🛠️ Technical
 - **Removed an unused 4 MB file (`static/background.jpg`) and resized the app icons** to the 192x192 and 512x512 the manifest declares; both used to point at one 1.1 MB 1024x1024 image. Uploaded and default backgrounds are unaffected.
