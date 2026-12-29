@@ -3,7 +3,7 @@
         body {
             font-family: 'Segoe UI', system-ui, -apple-system, sans-serif;
             margin: 0;
-            padding: 20px;
+            padding: 20px 20px 84px; /* room for the buttons in the bottom corners */
             min-height: 100vh;
             position: relative;
             overflow-x: hidden;
@@ -275,7 +275,6 @@
         .lb-bar { height: 100%; border-radius: 999px; background: linear-gradient(90deg, #42a5f5, #1565c0); transition: width 0.9s cubic-bezier(.4,0,.2,1); }
 
         .lb-count { font-size: 0.82rem; font-weight: 700; color: rgba(255,255,255,0.65); min-width: 28px; text-align: right; }
-        .lb-rate  { font-size: 0.75rem; color: #69f0ae; min-width: 36px; text-align: right; }
 
         /* === TABS === */
         .tabs {
@@ -497,7 +496,7 @@
 
         /* === MOBILE CARDS === */
         @media (max-width: 768px) {
-            body { padding: 10px; }
+            body { padding: 10px 10px 84px; }
             .panel { padding: 1rem 1.1rem; }
             .leaderboard { padding: 1rem 1.1rem; }
             .dash-header { padding: 1rem 1.2rem; }
@@ -596,7 +595,7 @@
         .test-mode-row   { display:flex; align-items:center; gap:1rem; }
         .test-mode-label { font-size:0.9rem; opacity:0.8; }
         .toggle-wrap   { position:relative; display:inline-block; width:44px; height:24px; flex-shrink:0; }
-        .toggle-wrap input { opacity:0; width:0; height:0; }
+        .toggle-wrap input { position:absolute; inset:0; width:100%; height:100%; margin:0; opacity:0; }
         .toggle-slider { position:absolute; inset:0; background:rgba(255,255,255,0.15); border-radius:24px; cursor:pointer; transition:background 0.2s; }
         .toggle-slider::before { content:''; position:absolute; width:18px; height:18px; left:3px; top:3px; background:#fff; border-radius:50%; transition:transform 0.2s; }
         .toggle-wrap input:checked + .toggle-slider { background:#ffb300; }
@@ -614,7 +613,6 @@
         .chart-legend { display:flex; gap:14px; align-items:center; font-size:0.8rem; color:rgba(255,255,255,0.45); }
         .section-hd-mb { margin-bottom:1.4rem; }
         .legend-dot   { display:inline-block; width:10px; height:10px; border-radius:2px; margin-right:5px; vertical-align:middle; }
-        .legend-dot-all { background:#42a5f5; }
         .legend-dot-ok  { background:#66bb6a; }
 
         /* table cell styles */
@@ -626,6 +624,12 @@
         .td-uses  { font-weight:700; color:#64b5f6; }
         .td-acts  { display:flex; gap:6px; flex-wrap:wrap; align-items:center; }
         .cfg-only { font-size:0.8rem; color:rgba(255,255,255,0.3); }
+
+        .log-foot  { display:flex; align-items:center; justify-content:space-between; gap:10px; min-height:1.2em; margin-top:12px; }
+        .log-range { font-size:0.8rem; color:rgba(255,255,255,0.6); }
+        .log-pager { display:flex; gap:8px; }
+        .log-pager[hidden] { display:none; }
+        .log-pager .btn:disabled { opacity:0.4; cursor:default; }
 
         /* mobile card styles */
         .mc-name   { color:#fff; }
@@ -639,7 +643,8 @@
         .modal-hd   { display:flex; align-items:center; justify-content:space-between; margin-bottom:1rem; }
         .modal-title { margin:0; color:#fff; font-size:1.05rem; }
         .modal-close { padding:4px 9px; }
-        .btn:focus-visible, .modal-input:focus-visible {
+        .btn:focus-visible, .modal-input:focus-visible, .tab-btn:focus-visible, .controls select:focus-visible,
+        .toggle-wrap input:focus-visible + .toggle-slider, .bg-file-input:focus-visible + .bg-file-label {
             outline: 2px solid #90caf9;
             outline-offset: 2px;
         }
@@ -694,7 +699,8 @@
             transition:background 0.2s; text-align:center; box-sizing:border-box;
         }
         .bg-file-label:hover { background:rgba(255,255,255,0.2); }
-        .bg-file-input { display:none; }
+        /* invisible rather than display:none, so the keyboard can still reach it */
+        .bg-file-input { position:absolute; width:1px; height:1px; opacity:0; overflow:hidden; }
         .bg-status { font-size:0.78rem; color:rgba(102,187,106,0.85); opacity:0; transition:opacity 0.4s; }
         .bg-status.visible { opacity:1; }
         .bg-status.error { color:rgba(239,83,80,0.9); }

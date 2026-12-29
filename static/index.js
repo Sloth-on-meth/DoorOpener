@@ -41,6 +41,11 @@
             return isSubmitting || blockCountdownTimer !== null;
         }
 
+        function isReportOpen() {
+            const overlay = document.getElementById('reportModalOverlay');
+            return !!overlay && overlay.classList.contains('open');
+        }
+
         function addDigit(digit) {
             if (isKeypadLocked()) return;
             if (currentPin.length < 8) {
@@ -635,81 +640,60 @@
             popup.style.display = 'block';
             setTimeout(() => popup.classList.add('visible'), 10);
 
-            if (id === 'accessGrantedPopup') {
-                const line1 = '> ACCESS_GRANTED';
-                const line2 = name ? '> WELCOME, ' + name.toUpperCase() : null;
+            const granted = id === 'accessGrantedPopup';
+            const line1 = granted ? '> ACCESS_GRANTED' : id === 'serviceErrorPopup' ? '! SERVICE_ERROR' : '✕ ACCESS_DENIED';
+            const detail = granted ? (name && 'WELCOME, ' + name) : errorMsg;
+            const line2 = detail ? '> ' + detail.toUpperCase() : null;
+            const speed = granted ? { line1: 48, gap: 160, line2: 42 } : { line1: 40, gap: 120, line2: 35 };
+            // The message comes from the server and may hold a user's name, so it only goes in as text.
+            const show = text => {
+                popup.innerHTML = '<span class="scan-line"></span>' + escapeHtml(text).replace('\n', '<br>');
+            };
+            const type = (before, line, ms, done) => {
                 let i = 0;
-                popup.innerHTML = '<span class="scan-line"></span>_';
-
+                show(before + '_');
                 popup._typeInterval = setInterval(() => {
                     i++;
-                    popup.innerHTML = '<span class="scan-line"></span>' + line1.slice(0, i) + '_';
-                    if (i >= line1.length) {
+                    show(before + line.slice(0, i) + '_');
+                    if (i >= line.length) {
                         clearInterval(popup._typeInterval);
-                        if (line2) {
-                            setTimeout(() => {
-                                let j = 0;
-                                popup.innerHTML = '<span class="scan-line"></span>' + line1 + '<br>' + '_';
-                                popup._typeInterval = setInterval(() => {
-                                    j++;
-                                    popup.innerHTML = '<span class="scan-line"></span>' + line1 + '<br>' + line2.slice(0, j) + '_';
-                                    if (j >= line2.length) {
-                                        clearInterval(popup._typeInterval);
-                                        popup.innerHTML = '<span class="scan-line"></span>' + line1 + '<br>' + line2;
-                                    }
-                                }, 42);
-                            }, 160);
-                        } else {
-                            let on = true;
-                            popup._blinkInterval = setInterval(() => {
-                                on = !on;
-                                popup.innerHTML = '<span class="scan-line"></span>' + line1 + (on ? '_' : ' ');
-                            }, 420);
-                        }
+                        done();
                     }
-                }, 48);
-            } else {
-                const line1 = id === 'serviceErrorPopup' ? '! SERVICE_ERROR' : '✕ ACCESS_DENIED';
-                const line2 = errorMsg ? '> ' + errorMsg.toUpperCase() : null;
-                const sl = '<span class="scan-line"></span>';
-                let i = 0;
-                popup.innerHTML = sl + '_';
-                popup._typeInterval = setInterval(() => {
-                    i++;
-                    popup.innerHTML = sl + line1.slice(0, i) + '_';
-                    if (i >= line1.length) {
-                        clearInterval(popup._typeInterval);
-                        if (line2) {
-                            setTimeout(() => {
-                                let j = 0;
-                                popup.innerHTML = sl + line1 + '<br>_';
-                                popup._typeInterval = setInterval(() => {
-                                    j++;
-                                    popup.innerHTML = sl + line1 + '<br>' + line2.slice(0, j) + '_';
-                                    if (j >= line2.length) {
-                                        clearInterval(popup._typeInterval);
-                                        popup.innerHTML = sl + line1 + '<br>' + line2;
-                                    }
-                                }, 35);
-                            }, 120);
-                        } else {
-                            popup.innerHTML = sl + line1;
-                        }
-                    }
-                }, 40);
-            }
+                }, ms);
+            };
 
-            // The service message is longer, so it needs more time to type out and be read
-            const hideDelay = { accessGrantedPopup: 2800, serviceErrorPopup: 4500 }[id] || 2200;
-            popup._hideTimer = setTimeout(() => {
-                clearInterval(popup._typeInterval);
-                clearInterval(popup._blinkInterval);
-                popup.classList.remove('visible');
+            // Stay until the whole message is typed out, plus time to read it.
+            const typingMs = line1.length * speed.line1 + (line2 ? speed.gap + line2.length * speed.line2 : 0);
+            const minimumMs = { accessGrantedPopup: 2800, serviceErrorPopup: 4500 }[id] || 2200;
+            const hideWhenRead = () => {
                 popup._hideTimer = setTimeout(() => {
-                    popup.style.display = 'none';
-                    popup.innerHTML = '';
-                }, 400);
-            }, hideDelay);
+                    clearInterval(popup._blinkInterval);
+                    popup.classList.remove('visible');
+                    popup._hideTimer = setTimeout(() => {
+                        popup.style.display = 'none';
+                        popup.innerHTML = '';
+                    }, 400);
+                }, Math.max(minimumMs - typingMs, 800 + (line2 || '').length * 40));
+            };
+
+            type('', line1, speed.line1, () => {
+                if (line2) {
+                    popup._hideTimer = setTimeout(() => type(line1 + '\n', line2, speed.line2, () => {
+                        show(line1 + '\n' + line2);
+                        hideWhenRead();
+                    }), speed.gap);
+                    return;
+                }
+                show(line1);
+                if (granted) {
+                    let on = true;
+                    popup._blinkInterval = setInterval(() => {
+                        on = !on;
+                        show(line1 + (on ? '_' : ' '));
+                    }, 420);
+                }
+                hideWhenRead();
+            });
         }
 
 
@@ -796,6 +780,7 @@
             document.addEventListener('pointerdown', () => { focusedByKeyboard = false; }, true);
             document.addEventListener('keydown', e => { if (e.key === 'Tab') focusedByKeyboard = true; }, true);
             document.addEventListener('keydown', function (event) {
+                if (isReportOpen()) return; // the keypad is behind the dialog
                 // Don't intercept keys while focus is inside a text input/textarea
                 const tag = document.activeElement && document.activeElement.tagName;
                 if (tag === 'INPUT' || tag === 'TEXTAREA') return;
@@ -832,7 +817,13 @@
             const msgEl    = document.getElementById('reportMsg');
             const textarea = document.getElementById('reportMessage');
 
+            let closeTimer = null;
+
             function openModal() {
+                clearTimeout(closeTimer);
+                // Digits typed just before must not submit themselves behind the dialog.
+                clearTimeout(autoSubmitTimer);
+                autoSubmitTimer = null;
                 textarea.value = '';
                 msgEl.textContent = '';
                 msgEl.className = 'report-modal-msg';
@@ -840,15 +831,27 @@
                 overlay.classList.add('open');
                 setTimeout(() => textarea.focus(), 50);
             }
-            function closeModal() { overlay.classList.remove('open'); }
+            function closeModal() {
+                clearTimeout(closeTimer);
+                if (!isReportOpen()) return;
+                overlay.classList.remove('open');
+                openBtn.focus();
+            }
 
             openBtn.addEventListener('click', openModal);
             cancelBtn.addEventListener('click', closeModal);
             overlay.addEventListener('click', function(e) {
                 if (e.target === overlay) closeModal();
             });
+            // Esc closes; Tab and Shift+Tab stay inside the dialog instead of reaching the keypad.
             document.addEventListener('keydown', function(e) {
-                if (e.key === 'Escape' && overlay.classList.contains('open')) closeModal();
+                if (!isReportOpen()) return;
+                if (e.key === 'Escape') { closeModal(); return; }
+                if (e.key !== 'Tab') return;
+                const items = [textarea, cancelBtn, sendBtn].filter(el => !el.disabled);
+                const at = items.indexOf(document.activeElement);
+                e.preventDefault();
+                items[(at + (e.shiftKey ? -1 : 1) + items.length) % items.length].focus();
             });
 
             sendBtn.addEventListener('click', async function() {
@@ -867,7 +870,7 @@
                     if (res.ok) {
                         msgEl.textContent = 'Report sent. Thank you!';
                         msgEl.className = 'report-modal-msg ok';
-                        setTimeout(closeModal, 1800);
+                        closeTimer = setTimeout(closeModal, 1800);
                     } else {
                         msgEl.textContent = data.error || 'Failed to send.';
                         msgEl.className = 'report-modal-msg err';

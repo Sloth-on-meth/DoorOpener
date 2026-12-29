@@ -1,4 +1,4 @@
-"""A failed save keeps the Add User dialog open, with what was typed and the reason."""
+"""A failed save keeps the Add User and Edit User dialogs open, with what was typed and the reason."""
 
 import json
 import os
@@ -27,8 +27,8 @@ const fetch = (url, opts) => {
   return new Promise((resolve, reject) => pending.push({ resolve, reject }));
 };
 const open = new Function('showModal', 'modalError', 'showToast', 'loadUsers', 'adminFetch', 'csrfToken',
-  'fillGeneratedPin', src + '; return openAddUser;')(
-  showModal, modalError, showToast, loadUsers, fetch, 't', () => {});
+  'fillGeneratedPin', 'escapeHtml', src + '; return ' + (scenario.edit ? 'openEditUser' : 'openAddUser') + ';')(
+  showModal, modalError, showToast, loadUsers, fetch, 't', () => {}, String);
 // Same contract as showModal's Confirm button: close only when onSubmit doesn't throw.
 const confirm = async () => { try { await submit(card); closed = true; card.isConnected = false; } catch (e) {} };
 const answer = (a) => {
@@ -40,9 +40,9 @@ const answer = (a) => {
   } });
 };
 (async () => {
-  open();
+  open('anna');
   card.querySelector('#um_username').value = 'anna';
-  card.querySelector('#um_pin').value = '1357';
+  card.querySelector(scenario.edit ? '#um_newpin' : '#um_pin').value = '1357';
   const states = [];
   for (const a of scenario.answers) {
     const clicks = [confirm()];
@@ -51,7 +51,8 @@ const answer = (a) => {
     if (scenario.closeWhileSaving) card.isConnected = false;
     answer(a);
     await Promise.all(clicks);
-    states.push({ closed, error, errorWhileSaving, username: els['#um_username'].value, pin: els['#um_pin'].value,
+    states.push({ closed, error, errorWhileSaving, username: (els['#um_username'] || {}).value,
+      pin: (els['#um_newpin'] || els['#um_pin']).value,
       generateDisabled: els['#um_generate'].disabled });
   }
   console.log(JSON.stringify({ states, toasts, sent, users }));
@@ -74,7 +75,7 @@ def _function_source(name):
 
 
 def run_dialog(*answers, **scenario):
-    src = _function_source("addUser") + "\n" + _function_source("openAddUser")
+    src = "\n".join(_function_source(n) for n in ("addUser", "openAddUser", "editUser", "openEditUser"))
     res = subprocess.run(
         ["node", "-e", HARNESS],
         input=json.dumps({"src": src, "scenario": {"answers": answers, **scenario}}),
@@ -127,3 +128,18 @@ def test_a_second_click_while_saving_sends_nothing():
 def test_the_error_is_a_toast_if_the_dialog_was_closed_while_saving():
     out = run_dialog(DUPLICATE, closeWhileSaving=True)
     assert out["toasts"] == [["Create failed: PIN already in use by another user", "error"]]
+
+
+def test_a_failed_edit_keeps_the_dialog_and_then_saves():
+    failed, saved = (out := run_dialog(DUPLICATE, {"status": 200, "body": {}}, edit=True))["states"]
+    assert failed["closed"] is False and failed["pin"] == "1357" and failed["generateDisabled"] is False
+    assert failed["error"] == "Update failed: PIN already in use by another user"
+    assert saved["errorWhileSaving"] == "" and saved["closed"] is True
+    assert out["sent"] == [{"pin": "1357"}] * 2 and out["toasts"] == [["User updated", "success"]]
+
+
+def test_every_dialog_ignores_a_second_confirm_while_saving():
+    src = _function_source("showModal")
+    confirm = src[src.index("'#modalOk').addEventListener") :]
+    steps = [confirm.index(s) for s in ("if (submitting) return;", "submitting = true;", "onSubmit(card)")]
+    assert steps == sorted(steps)

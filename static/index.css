@@ -33,8 +33,7 @@
         }
 
         .container,
-        #toast-container,
-        .battery-container {
+        #toast-container {
             position: relative;
             z-index: 1;
 
@@ -73,18 +72,6 @@
             border-radius: 24px 24px 0 0;
         }
 
-        .input-row {
-            display: flex;
-            flex-direction: row;
-            align-items: center;
-            justify-content: center;
-            width: 100%;
-        }
-
-        .door-input {
-            flex: 1 1 auto;
-        }
-
         @media (max-width: 480px) {
             body {
                 padding: 10px;
@@ -95,29 +82,10 @@
 
             .container {
                 padding: 2rem 1.5rem;
+                box-sizing: border-box;
                 width: 95%;
                 max-width: none;
                 margin-top: 20px;
-            }
-
-            h1 {
-                font-size: 1.8rem;
-                margin-bottom: 1.5rem;
-            }
-
-            .door-input {
-                font-size: 18px !important;
-                padding: 16px 20px !important;
-                width: 85% !important;
-                max-width: none !important;
-                margin-bottom: 2rem !important;
-            }
-
-            .door-button {
-                font-size: 20px;
-                min-width: 200px;
-                height: 56px;
-                padding: 15px 30px;
             }
 
             #battery-container {
@@ -133,108 +101,6 @@
             }
         }
 
-        h1 {
-            color: rgba(0, 0, 0, 0.8);
-            margin-bottom: 2rem;
-            font-weight: 600;
-            letter-spacing: -0.5px;
-            text-shadow: 0 1px 2px rgba(0, 0, 0, 0.1);
-        }
-
-        .door-button {
-            min-width: 180px;
-            max-width: 240px;
-            height: 54px;
-            font-size: 24px;
-            border-radius: 50px;
-            display: flex;
-            align-items: center;
-            justify-content: center;
-            transition: background-color 0.3s, color 0.3s, box-shadow 0.3s, transform 0.1s;
-            box-sizing: border-box;
-            position: relative;
-            white-space: nowrap;
-            padding: 0 32px;
-            text-align: center;
-            vertical-align: middle;
-            overflow: hidden;
-            background: linear-gradient(135deg, #4CAF50, #45a049);
-            border: none;
-            color: white;
-            cursor: pointer;
-            box-shadow: 0 4px 15px 0 rgba(76, 175, 80, 0.3);
-        }
-
-        .door-button:hover {
-            background: linear-gradient(135deg, #45a049, #3e8e41);
-            transform: translateY(-2px);
-            box-shadow: 0 6px 20px 0 rgba(76, 175, 80, 0.4);
-        }
-
-        .door-button:active {
-            background: linear-gradient(135deg, #3e8e41, #2e7d32);
-            transform: translateY(0);
-            box-shadow: 0 4px 15px 0 rgba(76, 175, 80, 0.3);
-        }
-
-        .status {
-            margin-top: 20px;
-            padding: 10px;
-            border-radius: 5px;
-            display: none;
-        }
-
-        .success {
-            background-color: #dff0d8;
-            color: #3c763d;
-        }
-
-        .error {
-            background-color: #f2dede;
-            color: #a94442;
-        }
-
-        .door-button.error-btn {
-            background-color: #c0392b !important;
-            color: #fff !important;
-            border: none;
-            animation: shake 0.35s cubic-bezier(.36, .07, .19, .97) both;
-        }
-
-        .door-button.success-btn {
-            background-color: #27ae60 !important;
-            color: #fff !important;
-            border: none;
-        }
-
-        @keyframes shake {
-
-            10%,
-            90% {
-                transform: translateX(-2px);
-            }
-
-            20%,
-            80% {
-                transform: translateX(4px);
-            }
-
-            30%,
-            50%,
-            70% {
-                transform: translateX(-8px);
-            }
-
-            40%,
-            60% {
-                transform: translateX(8px);
-            }
-
-            100% {
-                transform: translateX(0);
-            }
-        }
-
         #toast-container {
             position: fixed;
             z-index: 9999;
@@ -245,6 +111,7 @@
             flex-direction: column;
             align-items: center;
             gap: 0.5rem;
+            width: max-content;
             max-width: 90vw;
             pointer-events: none;
         }
@@ -571,9 +438,10 @@
 
         /* Access popups */
         .access-popup {
+            /* fixed: also in view when the page is scrolled down to the ✓ key; below the toasts */
             display: none;
-            position: absolute;
-            top: -90px;
+            position: fixed;
+            top: 84px;
             left: 50%;
             transform: translateX(-50%) translateY(-20px) scale(0.92);
             z-index: 10;
@@ -582,9 +450,16 @@
             padding: 14px 30px;
             pointer-events: none;
             opacity: 0;
-            white-space: nowrap;
             width: max-content;
+            max-width: min(88vw, 480px);
+            box-sizing: border-box;
+            overflow-wrap: break-word;
+            text-align: center;
             transition: opacity 0.28s cubic-bezier(.4, 0, .2, 1), transform 0.28s cubic-bezier(.4, 0, .2, 1);
+        }
+
+        @media (max-width: 480px) {
+            .access-popup { padding: 12px 18px; }
         }
 
         .access-popup.visible {
@@ -639,10 +514,6 @@
             border-color: rgba(255, 179, 0, 0.6);
             box-shadow: 0 0 28px rgba(255, 179, 0, 0.35), inset 0 0 18px rgba(255, 179, 0, 0.06);
             text-shadow: 0 0 7px rgba(255, 179, 0, 0.7);
-            white-space: normal;
-            max-width: 88vw;
-            box-sizing: border-box;
-            text-align: center;
         }
 
         .access-popup.granted {
@@ -870,11 +741,10 @@
             box-sizing: border-box;
             margin-bottom: 1.25rem;
             padding: 0.75rem 1rem;
-            background: rgba(255, 180, 0, 0.15);
-            border: 1px solid rgba(255, 180, 0, 0.4);
+            background: rgba(255, 243, 205, 0.94);
+            border: 1px solid rgba(178, 120, 0, 0.55);
             border-radius: 12px;
-            backdrop-filter: blur(8px);
-            color: rgba(255, 220, 80, 0.95);
+            color: #5c4300;
             font-size: 0.82rem;
             font-weight: 500;
             line-height: 1.5;
@@ -890,11 +760,10 @@
             box-sizing: border-box;
             margin-bottom: 1.25rem;
             padding: 0.75rem 1rem;
-            background: rgba(255, 140, 0, 0.18);
-            border: 1px solid rgba(255, 140, 0, 0.5);
+            background: rgba(255, 228, 196, 0.94);
+            border: 1px solid rgba(190, 90, 0, 0.6);
             border-radius: 12px;
-            backdrop-filter: blur(8px);
-            color: rgba(255, 179, 0, 1);
+            color: #6b3200;
             font-size: 0.82rem;
             font-weight: 600;
             line-height: 1.5;
@@ -1061,6 +930,29 @@
             z-index: 1000;
         }
 
+        /* Small screens: the widgets go below the keypad instead of floating over its keys */
+        @media (max-width: 480px), (max-width: 1279px) and (max-height: 800px) {
+            body {
+                display: grid;
+                grid-template-columns: minmax(0, 1fr) minmax(0, 1fr);
+                grid-template-rows: 1fr auto;
+                row-gap: 20px;
+                padding-bottom: 20px;
+            }
+
+            .container { grid-column: 1 / -1; }
+
+            .bottom-left-widgets,
+            .bottom-right-widgets {
+                position: relative;
+                inset: auto;
+                grid-row: 2;
+            }
+
+            .bottom-left-widgets { justify-self: start; margin-left: 10px; }
+            .bottom-right-widgets { justify-self: end; margin-right: 10px; }
+        }
+
         /* GitHub button */
         .github-btn {
             display: flex;
@@ -1223,9 +1115,16 @@
                 border-color: rgba(255, 255, 255, 0.1);
             }
 
-            h1 {
-                color: rgba(255, 255, 255, 0.9);
-                text-shadow: 0 1px 2px rgba(0, 0, 0, 0.4);
+            #notice-banner {
+                background: rgba(255, 180, 0, 0.15);
+                border-color: rgba(255, 180, 0, 0.4);
+                color: rgba(255, 220, 80, 0.95);
+            }
+
+            #test-mode-banner {
+                background: rgba(255, 140, 0, 0.18);
+                border-color: rgba(255, 140, 0, 0.5);
+                color: #ffb300;
             }
 
             #pinDisplay {

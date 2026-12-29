@@ -20,10 +20,6 @@
     <div class="container">
         <!-- Submission loading overlay -->
         <div id="submit-overlay"></div>
-        <!-- Access popups -->
-        <div id="accessDeniedPopup" class="access-popup denied" role="alert"></div>
-        <div id="serviceErrorPopup" class="access-popup denied service-error" role="alert"></div>
-        <div id="accessGrantedPopup" class="access-popup granted" role="status">Access Granted</div>
         {% if page_title %}
         <div id="page-title">{{ page_title }}</div>
         {% endif %}
@@ -71,6 +67,10 @@
         <button id="ssoLogoutBtn">Logout</button>
 
     </div>
+    <!-- Access popups -->
+    <div id="accessDeniedPopup" class="access-popup denied" role="alert"></div>
+    <div id="serviceErrorPopup" class="access-popup denied service-error" role="alert"></div>
+    <div id="accessGrantedPopup" class="access-popup granted" role="status">Access Granted</div>
     <div id="toast-container" role="status" aria-live="polite"></div>
 
     <!-- Bottom-left widgets -->
@@ -82,7 +82,7 @@
             </svg>
         </a>
         {% if pushbullet_enabled %}
-        <button class="report-btn" id="reportProblemBtn">
+        <button class="report-btn" id="reportProblemBtn" aria-label="Door not opening? Report the issue here">
             <span class="report-btn-icon">!</span>
             <span class="report-btn-text">Door not opening? Report the issue here</span>
         </button>
@@ -92,11 +92,11 @@
     {% if pushbullet_enabled %}
     <!-- Report a problem modal -->
     <div class="report-modal-overlay" id="reportModalOverlay">
-        <div class="report-modal">
-            <h3><span class="report-icon">!</span> Report a Problem</h3>
+        <div class="report-modal" role="dialog" aria-modal="true" aria-labelledby="reportTitle">
+            <h3 id="reportTitle"><span class="report-icon" aria-hidden="true">!</span> Report a Problem</h3>
             <p>Describe the issue and it will be sent to the admin.</p>
-            <textarea id="reportMessage" placeholder="e.g. Door doesn't respond, keypad not working…" maxlength="500" autocomplete="off"></textarea>
-            <div class="report-modal-msg" id="reportMsg"></div>
+            <textarea id="reportMessage" aria-label="Describe the issue" placeholder="e.g. Door doesn't respond, keypad not working…" maxlength="500" autocomplete="off"></textarea>
+            <div class="report-modal-msg" id="reportMsg" role="status"></div>
             <div class="report-modal-actions">
                 <button id="reportCancelBtn">Cancel</button>
                 <button id="reportSendBtn">Send</button>
