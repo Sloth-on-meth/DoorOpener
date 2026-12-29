@@ -1185,6 +1185,13 @@ def _send_open_command(matched_user, primary_ip, session_id, now, *, via_oidc=Fa
         return jsonify({"status": "error", "message": reason}), 500
 
 
+def _url_host(url):
+    """Host and port of a URL, without the port if it is the default one: browsers leave that out."""
+    parts = urlsplit(url)
+    host = parts.netloc.lower()
+    return host.removesuffix({"http": ":80", "https": ":443"}.get(parts.scheme, ""))
+
+
 def _is_same_origin_request():
     """Whether this request came from DoorOpener's own pages.
 
@@ -1200,8 +1207,8 @@ def _is_same_origin_request():
     origin = request.headers.get("Origin")
     if origin:
         try:
-            origin_host = urlsplit(origin).netloc.lower()
-            own_hosts = {request.host.lower(), urlsplit(oidc_redirect_uri or "").netloc.lower()}
+            origin_host = _url_host(origin)
+            own_hosts = {request.host.lower(), _url_host(oidc_redirect_uri or "")}
         except ValueError:
             return False
         return bool(origin_host) and origin_host in own_hosts

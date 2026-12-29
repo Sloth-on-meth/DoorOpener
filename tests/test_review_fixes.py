@@ -171,6 +171,15 @@ def test_changing_the_admin_password_ends_existing_admin_sessions(env, remember_
     assert client.get("/admin/users").status_code == 200
 
 
+def test_password_stamp_depends_on_the_password_and_the_secret_key(env):
+    # Same inputs give the same stamp, so a restart keeps admins logged in.
+    stamp = env.app._derive_password_stamp
+    first = stamp("pw", b"key")
+    stamp.cache_clear()
+    assert stamp("pw", b"key") == first
+    assert len({first, stamp("other", b"key"), stamp("pw", b"other")}) == 3
+
+
 def test_admin_session_without_a_password_stamp_is_rejected(env):
     # Cookies issued before the stamp existed can't be tied to the current password.
     with env.client.session_transaction() as s:

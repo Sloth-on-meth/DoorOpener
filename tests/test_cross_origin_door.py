@@ -102,8 +102,11 @@ def test_proxy_that_rewrites_host_does_not_break_sso(env):
     internal = {"base_url": "https://backend:6532"}
     assert post(env, {"Sec-Fetch-Site": "same-origin", "Origin": OWN}, **internal).status_code == 200
     assert post(env, {"Origin": OWN}, **internal).status_code == 403
-    env.mp.setattr(env.app, "oidc_redirect_uri", OWN + "/oidc/callback")
-    assert post(env, {"Origin": OWN}, **internal).status_code == 200
+    for public in (OWN, OWN + ":443"):
+        env.mp.setattr(env.app, "oidc_redirect_uri", public + "/oidc/callback")
+        assert post(env, {"Origin": OWN}, **internal).status_code == 200
+    env.mp.setattr(env.app, "oidc_redirect_uri", OWN + ":8443/oidc/callback")
+    assert post(env, {"Origin": OWN}, **internal).status_code == 403
 
 
 def test_another_site_cannot_use_up_pin_attempts(env):

@@ -115,6 +115,13 @@ def test_carriage_returns_cannot_start_a_new_line_in_the_file():
     assert load(config_file.render(ORIGINAL, cfg)).get("server", "notice") == "a\n[admin]\nb"
 
 
+def test_a_section_that_only_repeats_a_default_is_kept():
+    text = "[DEFAULT]\nx = pw\n\n# mine\n[admin]\nx = pw\n\n[HomeAssistant]\n[server]\nnotice = a\n"
+    cfg = load(text)
+    cfg.set("server", "notice", "b")
+    assert config_file.render(text, cfg) == text.replace("notice = a", "notice = b")
+
+
 def test_unparseable_file_is_replaced_by_the_settings_in_memory():
     cfg = load(ORIGINAL)
     text = config_file.render("not an ini file", cfg)

@@ -115,7 +115,7 @@ def _edit(text: str, old: dict, new: dict, optionxform) -> str:
     replaced = {}  # line index -> lines to write instead
     for (section, option), indexes in options.items():
         value = new.get(section, {}).get(option)
-        if value == old[section].get(option):
+        if value == old.get(section, {}).get(option):
             continue
         replaced.update((i, []) for i in indexes)
         if value is not None:
