@@ -19,6 +19,7 @@
 - **A door that is missing or unavailable in Home Assistant is reported as a failure**, not logged as "Door opened".
 - **A Home Assistant fault shows "SERVICE_ERROR" with the reason on the keypad**, not "ACCESS_DENIED", so people don't think their PIN is wrong.
 - **Users migrated while `config.ini` is read-only can be edited and deactivated.** Deleting one is refused while its old PIN is still in `config.ini`, since that PIN would start working again.
+- **SSO logout works when the provider can't be reached.** You are logged out of DoorOpener and returned to the keypad with a short message, instead of a raw JSON error.
 - **The dashboard includes rotated log files**, so history no longer drops to zero every 1 MB. The log table shows the newest 5000 entries. Clearing logs covers the rotated files too.
 - **The keypad waits 2 seconds before submitting on its own** (was 0.7), so a pause while typing a longer PIN doesn't count as a wrong attempt. Eight digits still submit right away.
 - **The keypad stays locked until the lockout countdown ends.** It used to unlock about a second in, and a physical keyboard was never locked.
