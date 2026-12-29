@@ -28,6 +28,7 @@ def env(monkeypatch, tmp_path):
         s["admin_authenticated"] = True
         s["admin_login_time"] = datetime.now(timezone.utc).isoformat()
         s["admin_csrf_token"] = "tok"
+        s["admin_password_stamp"] = app_module._admin_password_stamp()
     return SimpleNamespace(app=app_module, client=client, store=store, saved=saved, mp=monkeypatch)
 
 

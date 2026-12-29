@@ -73,6 +73,8 @@ def reset_app_globals(monkeypatch):
     monkeypatch.setattr(app_module, "session_failed_attempts", defaultdict(int))
     monkeypatch.setattr(app_module, "session_blocked_until", defaultdict(lambda: None))
     monkeypatch.setattr(app_module, "block_strikes", defaultdict(int))
+    monkeypatch.setattr(app_module, "_rate_limit_last_seen", {})
+    monkeypatch.setattr(app_module, "_session_last_seen", {})
     monkeypatch.setattr(app_module, "_audit_repeats", {})
     monkeypatch.setattr(app_module, "global_failed_attempts", 0)
     monkeypatch.setattr(app_module, "global_last_reset", app_module.get_current_time())
