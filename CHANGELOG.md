@@ -32,6 +32,7 @@
 - **Enabling OIDC with missing settings logs an error** naming them, instead of silently hiding the SSO button.
 - **A locked-out admin sees "Too many failed attempts"** on the login page. It said "Invalid admin password" even when the password was right.
 - **The Add User dialog stays open when saving fails**, for example on a PIN that is already in use. It shows the error and keeps what you typed.
+- **Requests with the wrong type of value get a `400`.** A numeric admin password caused a `500`, and `"active": "false"` (text instead of `false`) left a user active. The same check covers the other admin forms and the problem report.
 
 ### 🛠️ Technical
 - **Removed an unused 4 MB file (`static/background.jpg`) and resized the app icons** to the 192x192 and 512x512 the manifest declares; both used to point at one 1.1 MB 1024x1024 image. Uploaded and default backgrounds are unaffected.
