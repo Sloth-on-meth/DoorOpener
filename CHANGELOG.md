@@ -20,6 +20,7 @@
 - **A door that is missing or unavailable in Home Assistant is reported as a failure**, not logged as "Door opened".
 - **A Home Assistant fault shows "SERVICE_ERROR" with the reason on the keypad**, not "ACCESS_DENIED", so people don't think their PIN is wrong.
 - **Only the admin page checks GitHub for updates.** Every keypad visitor's browser used to contact GitHub and could show "Update available".
+- **An expired SSO login counts as signed out**, so the page shows the login button instead of an "Open with SSO" button that fails.
 - **Users migrated while `config.ini` is read-only can be edited and deactivated.** Deleting one is refused while its old PIN is still in `config.ini`, since that PIN would start working again.
 - **SSO logout works when the provider can't be reached.** You are logged out of DoorOpener and returned to the keypad with a short message, instead of a raw JSON error.
 - **The dashboard includes rotated log files**, so history no longer drops to zero every 1 MB. The log table shows the newest 5000 entries. Clearing logs covers the rotated files too.
