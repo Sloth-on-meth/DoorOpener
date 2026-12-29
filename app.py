@@ -613,6 +613,12 @@ def get_client_identifier():
     return primary_ip, session_id, identifier
 
 
+def _admin_key(key):
+    """The key admin logins are counted under. Separate from the door's: opening the door clears the
+    door counters, so sharing them would give anyone with a PIN unlimited admin password guesses."""
+    return f"admin:{key}"
+
+
 def _mark_seen(seen, key):
     """Move `key` to the newest end of `seen`."""
     seen.pop(key, None)
@@ -790,7 +796,8 @@ def record_global_failure(primary_ip=None, session_id=None, now=None):
         )
         _notify_admin(
             "DoorOpener: possible brute force",
-            f"{MAX_GLOBAL_ATTEMPTS_PER_HOUR} failed PIN attempts in the last hour (latest from {primary_ip}).",
+            f"{MAX_GLOBAL_ATTEMPTS_PER_HOUR} failed PIN or admin login attempts in the last hour "
+            f"(latest from {primary_ip}).",
         )
 
 
@@ -1533,7 +1540,7 @@ def _warn_if_secure_cookie_over_http():
 @app.route("/admin/auth", methods=["POST"])
 def admin_auth():
     """Authenticate admin password with progressive delays and temporary blocking.
-    Uses the same session-based counters as open_door to slow brute force attempts.
+    Works like open_door, but with its own counters (see _admin_key).
     """
     data = request.get_json()
     password = data.get("password", "").strip() if data else ""
@@ -1541,10 +1548,11 @@ def admin_auth():
 
     # Identify client/session for throttling
     primary_ip, session_id, identifier = get_client_identifier()
+    session_key, ip_key = _admin_key(session_id), _admin_key(identifier)
 
     # Check if this session is currently blocked
     now = get_current_time()
-    session_block = _active_block(session_blocked_until, session_id, now)
+    session_block = _active_block(session_blocked_until, session_key, now)
     if session_block:
         remaining = (session_block - now).total_seconds()
         log_attempt(
@@ -1566,7 +1574,7 @@ def admin_auth():
         )
 
     # Check if this IP is currently blocked (catches multi-session brute force)
-    ip_block = _active_block(ip_blocked_until, identifier, now)
+    ip_block = _active_block(ip_blocked_until, ip_key, now)
     if ip_block:
         remaining = (ip_block - now).total_seconds()
         log_attempt(
@@ -1589,8 +1597,8 @@ def admin_auth():
 
     if verify_admin_password(password):
         # Success: clear counters for this session and IP
-        _forget_client(identifier)
-        _forget_client(session_id)
+        _forget_client(ip_key)
+        _forget_client(session_key)
 
         session["admin_authenticated"] = True
         session["admin_login_time"] = now.isoformat()
@@ -1622,20 +1630,22 @@ def admin_auth():
         return jsonify({"status": "success"})
     else:
         # Failure: increment session and IP counters
-        record_client_failure(identifier, session_id)
+        record_client_failure(ip_key, session_key)
+        record_global_failure(primary_ip, session_id, now)
 
-        # Block session after SESSION_MAX_ATTEMPTS failures
-        if session_failed_attempts[session_id] >= SESSION_MAX_ATTEMPTS:
-            duration = next_block_duration(session_id)
-            session_blocked_until[session_id] = now + duration
-            session_failed_attempts[session_id] = 0
-            details = f"Invalid admin password. Session blocked for {_minutes(duration)} minutes"
-        elif ip_failed_attempts[identifier] >= SESSION_MAX_ATTEMPTS:
-            duration = next_block_duration(identifier)
-            ip_blocked_until[identifier] = now + duration
-            ip_failed_attempts[identifier] = 0
-            session_failed_attempts[session_id] = 0
+        # The IP goes first: both limits are the same here, so a session block alone would leave the
+        # IP's count at its limit, and one typo after the lockout would start the next one.
+        if ip_failed_attempts[ip_key] >= SESSION_MAX_ATTEMPTS:
+            duration = next_block_duration(ip_key)
+            ip_blocked_until[ip_key] = now + duration
+            ip_failed_attempts[ip_key] = 0
+            session_failed_attempts[session_key] = 0
             details = f"Invalid admin password. IP blocked for {_minutes(duration)} minutes"
+        elif session_failed_attempts[session_key] >= SESSION_MAX_ATTEMPTS:
+            duration = next_block_duration(session_key)
+            session_blocked_until[session_key] = now + duration
+            session_failed_attempts[session_key] = 0
+            details = f"Invalid admin password. Session blocked for {_minutes(duration)} minutes"
         else:
             details = "Invalid admin password"
 
