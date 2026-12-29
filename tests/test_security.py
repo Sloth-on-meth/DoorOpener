@@ -1,4 +1,5 @@
 import json
+import sys
 import time
 from datetime import datetime, timedelta, timezone
 from unittest.mock import MagicMock, patch
@@ -139,6 +140,7 @@ def test_admin_logout_endpoint(client):
     csrf = "test-logout-csrf-token"
     with client.session_transaction() as s:
         s["admin_authenticated"] = True
+        s["admin_password_stamp"] = sys.modules["app"]._admin_password_stamp()
         s["admin_login_time"] = datetime.now(timezone.utc).isoformat()
         s["admin_csrf_token"] = csrf
     r = client.post("/admin/logout", headers={"X-CSRF-Token": csrf})
@@ -153,6 +155,7 @@ def test_admin_logout_requires_csrf(client):
     # Logout without CSRF token must be rejected
     with client.session_transaction() as s:
         s["admin_authenticated"] = True
+        s["admin_password_stamp"] = sys.modules["app"]._admin_password_stamp()
         s["admin_csrf_token"] = "secret"
     r = client.post("/admin/logout")
     assert r.status_code == 403
@@ -311,6 +314,7 @@ def test_admin_logs_parsing(client, app_module, tmp_path):
         # Authenticate admin by flagging session
         with client.session_transaction() as s:
             s["admin_authenticated"] = True
+            s["admin_password_stamp"] = sys.modules["app"]._admin_password_stamp()
             s["admin_login_time"] = datetime.now(timezone.utc).isoformat()
         r = client.get("/admin/logs")
         assert r.status_code == 200
