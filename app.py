@@ -853,6 +853,47 @@ def handle_request_too_large(_err):
     return jsonify({"status": "error", "message": "Request body too large"}), 413
 
 
+class InvalidInput(ValueError):
+    """A JSON request field has the wrong type. The message is shown to the client."""
+
+
+@app.errorhandler(InvalidInput)
+def handle_invalid_input(err):
+    return jsonify({"status": "error", "error": str(err), "message": str(err)}), 400
+
+
+def _json_object(silent=True) -> dict:
+    """The request body as a dict. A missing or unparseable body counts as empty, unless silent is
+    False: then Flask answers 400 or 415."""
+    body = request.get_json(silent=silent)
+    if body is None:
+        return {}
+    if not isinstance(body, dict):
+        raise InvalidInput("Request body must be a JSON object")
+    return body
+
+
+def _string_field(body: dict, name: str, default=None):
+    """body[name], or default when it is absent or null."""
+    value = body.get(name)
+    if value is None:
+        return default
+    if not isinstance(value, str):
+        raise InvalidInput(f"{name} must be a string")
+    return value
+
+
+def _bool_field(body: dict, name: str, default=None):
+    """body[name], or default when it is absent. Only JSON true and false are accepted:
+    bool("false") is True, which would do the opposite of what was asked."""
+    if name not in body:
+        return default
+    value = body[name]
+    if not isinstance(value, bool):
+        raise InvalidInput(f"{name} must be true or false")
+    return value
+
+
 @app.before_request
 def set_csp_nonce():
     g.csp_nonce = secrets.token_hex(16)
@@ -1596,9 +1637,9 @@ def admin_auth():
     """Authenticate admin password with progressive delays and temporary blocking.
     Works like open_door, but with its own counters (see _admin_key).
     """
-    data = request.get_json()
-    password = data.get("password", "").strip() if data else ""
-    remember_me = data.get("remember_me", False) if data else False
+    data = _json_object(silent=False)
+    password = _string_field(data, "password", "").strip()
+    remember_me = _bool_field(data, "remember_me", False)
 
     # Identify client/session for throttling
     primary_ip, session_id, identifier = get_client_identifier()
@@ -1754,8 +1795,8 @@ def admin_notice_set():
         return jsonify({"error": "Unauthorized"}), 401
     if not _check_admin_csrf():
         return jsonify({"error": "Invalid CSRF token"}), 403
-    data = request.get_json(silent=True) or {}
-    notice = data.get("notice", "").strip()
+    data = _json_object()
+    notice = _string_field(data, "notice", "").strip()
     try:
         set_config_option_and_save("server", "notice", notice or None)
     except OSError as e:
@@ -1785,10 +1826,9 @@ def admin_test_mode_set():
         return jsonify({"error": "Unauthorized"}), 401
     if not _check_admin_csrf():
         return jsonify({"error": "Invalid CSRF token"}), 403
-    data = request.get_json(silent=True) or {}
-    if "enabled" not in data:
+    new_value = _bool_field(_json_object(), "enabled")
+    if new_value is None:
         return jsonify({"error": "Missing 'enabled' field"}), 400
-    new_value = bool(data["enabled"])
     try:
         set_config_option_and_save("server", "test_mode", "true" if new_value else "false")
     except OSError as e:
@@ -1885,8 +1925,7 @@ def report_problem():
     if not pushbullet_token:
         return jsonify({"error": "Notifications not configured"}), 503
 
-    data = request.get_json(silent=True) or {}
-    message = data.get("message", "").strip()
+    message = _string_field(_json_object(), "message", "").strip()
     if not message:
         return jsonify({"error": "Message is required"}), 400
     if len(message) > 500:
@@ -2032,8 +2071,7 @@ def admin_logs_clear():
     if not _check_admin_csrf():
         return jsonify({"error": "Invalid CSRF token"}), 403
 
-    body = request.get_json(silent=True) or {}
-    mode = (body.get("mode") or "all").lower()
+    mode = (_string_field(_json_object(), "mode") or "all").lower()
 
     try:
         removed = 0
@@ -2225,11 +2263,11 @@ def admin_users_create():
         return jsonify({"error": "Authentication required"}), 401
     if not _check_admin_csrf():
         return jsonify({"error": "Invalid CSRF token"}), 403
+    body = _json_object()
+    username = _string_field(body, "username")
+    pin = _string_field(body, "pin")
+    active = _bool_field(body, "active", True)
     try:
-        body = request.get_json(silent=True) or {}
-        username = body.get("username")
-        pin = body.get("pin")
-        active = bool(body.get("active", True))
         if not username or not pin:
             return jsonify({"error": "username and pin are required"}), 400
         if username in user_pins:
@@ -2362,13 +2400,13 @@ def admin_users_update(username: str):
         return jsonify({"error": "Authentication required"}), 401
     if not _check_admin_csrf():
         return jsonify({"error": "Invalid CSRF token"}), 403
+    body = _json_object()
+    pin = _string_field(body, "pin")
+    active = _bool_field(body, "active")
     try:
         # A migrated user whose [pins] entry could not be removed is in both; the store wins.
         if username in user_pins and not users_store.user_exists(username):
             return jsonify({"error": "Config-defined users cannot be edited via UI"}), 409
-        body = request.get_json(silent=True) or {}
-        pin = body.get("pin")
-        active = body.get("active")
         if pin is not None:
             if any(cfg_pin == pin for cfg_user, cfg_pin in user_pins.items() if cfg_user != username):
                 return jsonify({"error": "PIN already in use by another user"}), 409
@@ -2471,8 +2509,7 @@ def admin_users_migrate(username: str):
         return jsonify({"error": "User not found in config"}), 404
 
     # Parse optional new PIN from request
-    body = request.get_json(silent=True) or {}
-    new_pin = body.get("pin")
+    new_pin = _string_field(_json_object(), "pin")
     if new_pin is not None:
         if not is_valid_pin(new_pin):
             return jsonify({"error": "PIN must be 4-8 digits"}), 400
