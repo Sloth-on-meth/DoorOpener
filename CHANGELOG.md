@@ -5,11 +5,13 @@
 - **`config.ini` should be mounted writable.** The README example used `:ro`, which makes saving settings from the admin page fail.
 - **Without Docker, `trusted_proxies` now defaults to 0.** If you run `python app.py` behind a reverse proxy, set `trusted_proxies = 1` under `[server]`. If clients connect directly, remove `trusted_proxies = 1` from your `config.ini`: the old example file included it, and it leaves the rate limits open to forged headers. Docker setups don't change.
 - **The `latest` Docker tag now only moves when a release is published.** It used to be rebuilt on every merge to `main`. To keep getting unreleased builds, switch to the new `main` tag.
+- **Admins have to log in once more after this update**, because existing sessions are not tied to an admin password yet.
 
 ### 🔐 Security & Hardening
 - **IPv6 clients are rate-limited per /64 network** instead of per address. One connection has a whole /64, so every guess could come from a fresh address and was never blocked.
 - **Forged `X-Forwarded-For` headers no longer get around the rate limits when running without Docker.** One proxy was trusted by default, so a direct caller could pick a new IP for every PIN guess.
 - **Logging out of the admin page ends that session on the server.** A copied cookie used to keep working for up to 30 days. Logouts are kept in `logs/revoked_admin_sessions.json`.
+- **Changing `admin_password` logs out every admin**, including "remember me" and SSO admin sessions. They used to stay valid for up to 30 days. SSO admins can sign in again as usual.
 
 ### 🐛 Bug Fixes
 - **A door that is missing or unavailable in Home Assistant is reported as a failure**, not logged as "Door opened".
