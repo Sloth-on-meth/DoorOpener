@@ -8,7 +8,6 @@ enhanced multi-layer security, timezone support, and comprehensive brute force p
 
 import hashlib
 import hmac
-import io
 import ipaddress
 import json
 import logging
@@ -45,6 +44,7 @@ from werkzeug.exceptions import HTTPException, RequestEntityTooLarge
 from werkzeug.middleware.proxy_fix import ProxyFix
 from werkzeug.security import check_password_hash
 
+import config_file
 from atomic_io import atomic_write_text
 from log_events import compute_stats, read_entries
 from users_store import UsersStore, is_valid_pin, pins_equal
@@ -174,6 +174,7 @@ app.config.update(
 config = ConfigParser(interpolation=None)
 config_path = os.path.join(os.path.dirname(__file__), "config.ini")
 config.read(config_path)
+config_file.unescape_values(config)
 
 
 # Held for a whole change -> save -> (on failure) roll back, so no other request sees or saves a change
@@ -209,12 +210,16 @@ def set_config_option_and_save(section: str, option: str, value) -> None:
 def save_config() -> None:
     """Persist the current in-memory config to disk without risking a truncated file.
 
+    Only the lines of changed values are rewritten, so comments and layout stay as they are.
     config.ini holds the HA token and admin password, so a crash mid-write must not corrupt it.
     Note: If config.ini is mounted read-only, this will raise a PermissionError or OSError.
     """
-    buf = io.StringIO()
-    config.write(buf)
-    atomic_write_text(config_path, buf.getvalue(), backup_dir=log_dir)
+    try:
+        with open(config_path, encoding="utf-8", newline="") as f:  # newline="": keep the line endings
+            current = f.read()
+    except (FileNotFoundError, UnicodeDecodeError):
+        current = ""
+    atomic_write_text(config_path, config_file.render(current, config), backup_dir=log_dir)
 
 
 # If no env secret key was provided, allow overriding the temporary random with config.ini
