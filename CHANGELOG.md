@@ -5,23 +5,32 @@
 - **`config.ini` should be mounted writable.** The README example used `:ro`, which makes saving settings from the admin page fail.
 - **Without Docker, `trusted_proxies` now defaults to 0.** If you run `python app.py` behind a reverse proxy, set `trusted_proxies = 1` under `[server]`. If clients connect directly, remove `trusted_proxies = 1` from your `config.ini`: the old example file included it, and it leaves the rate limits open to forged headers. Docker setups don't change.
 - **The `latest` Docker tag now only moves when a release is published.** It used to be rebuilt on every merge to `main`. To keep getting unreleased builds, switch to the new `main` tag.
+- **Admins have to log in once more after this update**, because existing sessions are not tied to an admin password yet.
 
 ### 🔐 Security & Hardening
+- **Opening the door no longer resets the admin login lockout.** Both used the same failure counters, so anyone with a door PIN could guess the admin password without ever being blocked. Admin login now has its own counters, and its failures count toward the brute-force alert.
 - **IPv6 clients are rate-limited per /64 network** instead of per address. One connection has a whole /64, so every guess could come from a fresh address and was never blocked.
 - **Forged `X-Forwarded-For` headers no longer get around the rate limits when running without Docker.** One proxy was trusted by default, so a direct caller could pick a new IP for every PIN guess.
 - **Logging out of the admin page ends that session on the server.** A copied cookie used to keep working for up to 30 days. Logouts are kept in `logs/revoked_admin_sessions.json`.
+- **Changing `admin_password` logs out every admin**, including "remember me" and SSO admin sessions. They used to stay valid for up to 30 days. SSO admins can sign in again as usual.
+- **Requests without cookies no longer fill the memory.** Each one stored a new session for 24 hours, even while its address was blocked, and the restart that follows running out of memory clears every lockout. Only failed attempts are stored now, for at most 10,000 addresses and 10,000 sessions.
 
 ### 🐛 Bug Fixes
 - **A door that is missing or unavailable in Home Assistant is reported as a failure**, not logged as "Door opened".
+- **A Home Assistant fault shows "SERVICE_ERROR" with the reason on the keypad**, not "ACCESS_DENIED", so people don't think their PIN is wrong.
 - **Only the admin page checks GitHub for updates.** Every keypad visitor's browser used to contact GitHub and could show "Update available".
 - **Users migrated while `config.ini` is read-only can be edited and deactivated.** Deleting one is refused while its old PIN is still in `config.ini`, since that PIN would start working again.
+- **SSO logout works when the provider can't be reached.** You are logged out of DoorOpener and returned to the keypad with a short message, instead of a raw JSON error.
 - **The dashboard includes rotated log files**, so history no longer drops to zero every 1 MB. The log table shows the newest 5000 entries. Clearing logs covers the rotated files too.
 - **The keypad waits 2 seconds before submitting on its own** (was 0.7), so a pause while typing a longer PIN doesn't count as a wrong attempt. Eight digits still submit right away.
+- **The keypad stays locked until the lockout countdown ends.** It used to unlock about a second in, and a physical keyboard was never locked.
 - **PINs starting with `6767` can be typed with `67mode` on.** The animation cleared the keypad at the fourth digit; it now plays only after a 2-second pause on exactly `6767`. A PIN that is exactly `6767` needs ✓ or Enter.
+- **One typo after a lockout no longer locks the keypad again for twice as long.** The failure count was only cleared by a correct PIN, so every wrong PIN after the first lockout doubled it (5, 10, 20, 40 minutes). A lockout now clears the count, so one typo afterwards is just a typo. Repeated rounds of wrong PINs still make the lockouts longer.
 - **Enabling OIDC with missing settings logs an error** naming them, instead of silently hiding the SSO button.
 - **A locked-out admin sees "Too many failed attempts"** on the login page. It said "Invalid admin password" even when the password was right.
 
 ### 🛠️ Technical
+- **Removed an unused 4 MB file (`static/background.jpg`) and resized the app icons** to the 192x192 and 512x512 the manifest declares; both used to point at one 1.1 MB 1024x1024 image. Uploaded and default backgrounds are unaffected.
 - Test tools moved to `requirements-dev.txt`, so they are no longer in the Docker image. Added the MIT `LICENSE` file the README links to.
 
 ## v[1.15.0] - 2026-11-05
