@@ -1,12 +1,16 @@
 name: Docker Build and Push
 
+# Tags pushed to ghcr.io:
+#   main build   -> :main (newest merged code, not released yet)
+#   release      -> :<release tag> and :latest
+#   pre-release  -> :<release tag> only
 on:
   # Only run Docker build/push after the CI workflow has completed successfully on main/master
   workflow_run:
     workflows: ["CI"]
     branches: ["main", "master"]
     types: [completed]
-  # Also allow manual pushing on release publish
+  # Publishing a release pushes its version tag and moves :latest
   release:
     types: [published]
 
@@ -58,13 +62,13 @@ jobs:
         run: |
           echo "repository=${GITHUB_REPOSITORY@L}" >> $GITHUB_OUTPUT
 
-      - name: Build and push Docker image (post-CI success)
+      - name: Build and push Docker image (main, post-CI success)
         if: github.event_name == 'workflow_run'
         uses: docker/build-push-action@v6
         with:
           push: true
           platforms: linux/amd64,linux/arm64
-          tags: ghcr.io/${{ steps.reponame.outputs.repository }}:latest
+          tags: ghcr.io/${{ steps.reponame.outputs.repository }}:main
           cache-from: type=gha
           cache-to: type=gha,mode=max
 
@@ -74,6 +78,8 @@ jobs:
         with:
           push: true
           platforms: linux/amd64,linux/arm64
-          tags: ghcr.io/${{ steps.reponame.outputs.repository }}:${{ github.event.release.tag_name }}
+          tags: |
+            ghcr.io/${{ steps.reponame.outputs.repository }}:${{ github.event.release.tag_name }}
+            ${{ !github.event.release.prerelease && format('ghcr.io/{0}:latest', steps.reponame.outputs.repository) || '' }}
           cache-from: type=gha
           cache-to: type=gha,mode=max
