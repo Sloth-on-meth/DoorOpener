@@ -11,7 +11,13 @@ on:
 jobs:
   tests:
     name: Tests (pytest + coverage)
-    runs-on: ubuntu-latest
+    # Pushes and pull requests from this repo use the self-hosted runner. Pull requests from forks
+    # always use a GitHub-hosted one. If the self-hosted runner is down, set the repository variable
+    # CI_GITHUB_HOSTED to "true" to send everything to GitHub-hosted runners.
+    runs-on: >-
+      ${{ (github.event_name == 'push' || github.event.pull_request.head.repo.full_name == github.repository)
+      && vars.CI_GITHUB_HOSTED != 'true' && 'dooropener' || 'ubuntu-latest' }}
+    timeout-minutes: 15
 
     steps:
       - uses: actions/checkout@v4
