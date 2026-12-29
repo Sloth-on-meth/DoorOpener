@@ -10,6 +10,7 @@
 ### 🔐 Security & Hardening
 - **Opening the door no longer resets the admin login lockout.** Both used the same failure counters, so anyone with a door PIN could guess the admin password without ever being blocked. Admin login now has its own counters, and its failures count toward the brute-force alert.
 - **IPv6 clients are rate-limited per /64 network** instead of per address. One connection has a whole /64, so every guess could come from a fresh address and was never blocked.
+- **Another site on the same domain can no longer open the door through a visitor's SSO login.** Opening without a PIN now only works from DoorOpener's own page; requests from anywhere else get a `403` and an audit log entry.
 - **Forged `X-Forwarded-For` headers no longer get around the rate limits when running without Docker.** One proxy was trusted by default, so a direct caller could pick a new IP for every PIN guess.
 - **Logging out of the admin page ends that session on the server.** A copied cookie used to keep working for up to 30 days. Logouts are kept in `logs/revoked_admin_sessions.json`.
 - **Changing `admin_password` logs out every admin**, including "remember me" and SSO admin sessions. They used to stay valid for up to 30 days. SSO admins can sign in again as usual.

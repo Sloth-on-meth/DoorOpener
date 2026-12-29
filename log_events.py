@@ -24,6 +24,7 @@ STATUS_INFO: Dict[str, tuple] = {
     "SESSION_BLOCKED": ("security", "Session blocked", "warn"),
     "IP_BLOCKED": ("security", "IP blocked", "warn"),
     "BLOCK_ENFORCED": ("security", "Block enforced", "warn"),
+    "CROSS_ORIGIN": ("security", "Request from another site refused", "warn"),
     "GLOBAL_THRESHOLD": ("security", "Global limit hit", "bad"),
     # --- system: the door did not open although it should have -------------------------------
     "FAILURE": ("system", "Open failed (Home Assistant)", "bad"),
