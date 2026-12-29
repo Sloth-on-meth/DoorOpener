@@ -12,6 +12,7 @@
 - **Forged `X-Forwarded-For` headers no longer get around the rate limits when running without Docker.** One proxy was trusted by default, so a direct caller could pick a new IP for every PIN guess.
 - **Logging out of the admin page ends that session on the server.** A copied cookie used to keep working for up to 30 days. Logouts are kept in `logs/revoked_admin_sessions.json`.
 - **Changing `admin_password` logs out every admin**, including "remember me" and SSO admin sessions. They used to stay valid for up to 30 days. SSO admins can sign in again as usual.
+- **Requests without cookies no longer fill the memory.** Each one stored a new session for 24 hours, even while its address was blocked, and the restart that follows running out of memory clears every lockout. Only failed attempts are stored now, for at most 10,000 addresses and 10,000 sessions.
 
 ### 🐛 Bug Fixes
 - **A door that is missing or unavailable in Home Assistant is reported as a failure**, not logged as "Door opened".
