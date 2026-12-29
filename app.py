@@ -2023,17 +2023,74 @@ def _load_log_entries():
     return read_entries(lines)
 
 
-# The dashboard renders every row it gets, so send only the newest ones. Statistics use all entries.
+# Most rows sent at once. Statistics use all entries.
 MAX_LOG_ROWS = 5000
+
+# Sort orders for a page of log entries: (sort key, newest first). "user" and "status" keep the newest
+# entry of each user or event first.
+_LOG_SORTS = {
+    "time": (None, True),
+    "time_asc": (None, False),
+    "user": (lambda e: str(e.get("user") or "").lower(), True),
+    "status": (lambda e: str(e.get("label") or e.get("status") or "").lower(), True),
+}
+
+
+def _log_page(entries, args):
+    """The page of log entries that the dashboard asks for with ?limit=, plus what its filters need."""
+    try:
+        limit = int(args["limit"])
+        offset = int(args.get("offset", 0))
+    except ValueError:
+        return None
+    sort = args.get("sort", "time")
+    if not 1 <= limit <= MAX_LOG_ROWS or offset < 0 or sort not in _LOG_SORTS:
+        return None
+
+    counts = {}
+    for e in entries:
+        counts[e.get("category")] = counts.get(e.get("category"), 0) + 1
+    users = sorted({str(e["user"]) for e in entries if e.get("user")})
+
+    category, user = args.get("category"), args.get("user")
+    rows = [
+        e
+        for e in entries
+        if (not category or e.get("category") == category) and (not user or str(e.get("user")) == user)
+    ]
+    key, newest_first = _LOG_SORTS[sort]
+    rows.sort(key=lambda e: str(e.get("timestamp") or ""), reverse=newest_first)
+    if key:
+        rows.sort(key=key)
+    if offset >= len(rows):  # the log got shorter: show the last page instead of nothing
+        offset = max(0, (len(rows) - 1) // limit * limit)
+    return {
+        "logs": rows[offset : offset + limit],
+        "offset": offset,
+        "total": len(rows),
+        "all": len(entries),
+        "counts": counts,
+        "users": users,
+    }
 
 
 @app.route("/admin/logs")
 def admin_logs():
-    """Audit-log entries for the admin dashboard, each with its category, label and severity."""
+    """Audit-log entries for the admin dashboard, each with its category, label and severity.
+
+    With ?limit= one filtered and sorted page (offset, category, user, sort); without it the newest
+    entries, oldest first.
+    """
     if not _require_admin_authenticated():
         return jsonify({"error": "Authentication required"}), 401
     try:
-        return jsonify({"logs": _load_log_entries()[-MAX_LOG_ROWS:]})
+        entries = _load_log_entries()
+        if "limit" not in request.args:
+            return jsonify({"logs": entries[-MAX_LOG_ROWS:]})
+        page = _log_page(entries, request.args)
+        if page is None:
+            return jsonify({"error": "Invalid page, limit or sort"}), 400
+        return jsonify(page)
     except Exception as e:
         logger.error(f"Exception in admin_logs: {e}")
         return jsonify({"error": "Failed to load logs"}), 500

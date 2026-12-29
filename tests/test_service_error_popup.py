@@ -3,6 +3,7 @@
 Runs the real functions from static/index.js under Node with fake timers.
 """
 
+import html
 import json
 import os
 import re
@@ -63,7 +64,7 @@ def shown(*steps):
     """Popups on screen after each (status, message, milliseconds waited) step."""
     with open(os.path.join(ROOT, "static", "index.js"), encoding="utf-8") as f:
         js = f.read()
-    src = "\n".join(_fn(js, n) for n in ("showFailedOpen", "showAccessPopup"))
+    src = "\n".join(_fn(js, n) for n in ("escapeHtml", "showFailedOpen", "showAccessPopup"))
     payload = [{"status": s, "data": {"message": m} if m else None, "wait": w} for s, m, w in steps]
     res = subprocess.run(
         ["node", "-e", HARNESS],
@@ -73,7 +74,7 @@ def shown(*steps):
         timeout=30,
     )
     assert res.returncode == 0, res.stderr
-    return json.loads(res.stdout)
+    return [{popup: html.unescape(text) for popup, text in s.items()} for s in json.loads(res.stdout)]
 
 
 @needs_node
@@ -110,6 +111,24 @@ def test_a_retry_replaces_the_previous_popup_and_gets_its_full_time():
     assert list(granted) == ["accessGrantedPopup"]
 
 
+@needs_node
+def test_a_long_refusal_is_typed_out_and_stays_long_enough_to_read():
+    message = "Invalid PIN. Session blocked for 5 minutes"
+    full = [{"accessDeniedPopup": f"✕ ACCESS_DENIED > {message.upper()}"}]
+    assert shown((401, message, 2600)) == full
+    assert shown((401, message, 4500)) == full
+    assert shown((401, message, 6000)) == [{}]
+
+
+def test_popup_shows_the_server_message_as_text():
+    with open(os.path.join(ROOT, "static", "index.js"), encoding="utf-8") as f:
+        src = _fn(f.read(), "showAccessPopup")
+    assert re.findall(r"innerHTML = (.*);", src) == [
+        "'<span class=\"scan-line\"></span>' + escapeHtml(text).replace(/\\n/g, '<br>')",
+        "''",
+    ]
+
+
 def test_pin_and_sso_opens_both_use_the_shared_failure_popup():
     with open(os.path.join(ROOT, "static", "index.js"), encoding="utf-8") as f:
         js = f.read()
@@ -119,5 +138,5 @@ def test_pin_and_sso_opens_both_use_the_shared_failure_popup():
 
 def test_service_error_popup_is_announced():
     with open(os.path.join(ROOT, "templates", "index.html"), encoding="utf-8") as f:
-        html = f.read()
-    assert re.search(r'id="serviceErrorPopup" class="[^"]*service-error[^"]*" role="alert"', html)
+        page = f.read()
+    assert re.search(r'id="serviceErrorPopup" class="[^"]*service-error[^"]*" role="alert"', page)

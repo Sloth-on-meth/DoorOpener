@@ -1,6 +1,4 @@
-    let allLogs = [];
     let allUsers = [];
-    let filteredLogs = [];
     let isAuthenticated = false;
     let csrfToken = '';
 
@@ -97,7 +95,7 @@
         isAuthenticated = true;
         document.getElementById('loginForm').style.display = 'none';
         document.getElementById('dashboard').style.display = 'block';
-        await Promise.all([loadLogs(), loadUsers(), loadNotice(), loadTestMode()]);
+        await Promise.all([loadLogs(), loadStats(), loadUsers(), loadNotice(), loadTestMode()]);
     }
 
     async function loadNotice() {
@@ -296,18 +294,31 @@
         }
     }
 
-    function logout() {
-        fetch('/admin/logout', {
-            method: 'POST',
-            headers: { 'Content-Type': 'application/json', 'X-CSRF-Token': csrfToken },
-            credentials: 'same-origin',
-            cache: 'no-store'
-        }).finally(() => {
-            isAuthenticated = false;
-            showLogin();
-            document.getElementById('adminPassword').value = '';
-            document.getElementById('rememberMe').checked = false;
-        });
+    async function logout() {
+        const btn = document.getElementById('logoutBtn');
+        btn.disabled = true;
+        try {
+            // 401 or 403: this page's session is already gone or replaced, so adminFetch reloads the page.
+            const res = await adminFetch('/admin/logout', {
+                method: 'POST',
+                headers: { 'Content-Type': 'application/json', 'X-CSRF-Token': csrfToken },
+                credentials: 'same-origin',
+                cache: 'no-store'
+            });
+            if (!res.ok) {
+                showToast('Logout failed (' + res.status + '). You are still logged in.', 'error');
+                return;
+            }
+        } catch (_) {
+            showToast('Could not reach the server, so you may still be logged in. Please try again.', 'error');
+            return;
+        } finally {
+            btn.disabled = false;
+        }
+        isAuthenticated = false;
+        showLogin();
+        document.getElementById('adminPassword').value = '';
+        document.getElementById('rememberMe').checked = false;
     }
 
     document.addEventListener('DOMContentLoaded', () => {
@@ -325,18 +336,22 @@
             document.getElementById('tabLogsBtn').addEventListener('click', () => switchTab('logs'));
             document.getElementById('tabUsersBtn').addEventListener('click', () => switchTab('users'));
             document.getElementById('tabActivityBtn').addEventListener('click', () => switchTab('activity'));
+            document.getElementById('dashTabs').addEventListener('keydown', onTabKeydown);
 
             // Log controls
-            document.getElementById('sortBy').addEventListener('change', sortLogs);
-            document.getElementById('filterUser').addEventListener('change', filterLogs);
+            document.getElementById('sortBy').addEventListener('change', showFirstLogPage);
+            document.getElementById('filterUser').addEventListener('change', showFirstLogPage);
             document.querySelectorAll('#logCategories .chip').forEach(chip => {
                 chip.addEventListener('click', () => {
                     logCategory = chip.dataset.cat;
                     updateCategoryChips();
-                    filterLogs();
+                    showFirstLogPage();
                 });
             });
-            document.getElementById('btnRefreshLogs').addEventListener('click', loadLogs);
+            document.getElementById('btnRefreshLogs').addEventListener('click', refreshLogs);
+            document.getElementById('logPrev').addEventListener('click', () => turnLogPage(-1));
+            document.getElementById('logNext').addEventListener('click', () => turnLogPage(1));
+            compactView.addEventListener('change', renderLogs);
             document.getElementById('btnClearAll').addEventListener('click', () => openClearAll('btnClearAll'));
 
             // User controls
@@ -359,24 +374,56 @@
     });
 
     // ====== LOGS ======
-    let _loading = false;
+    // The server filters, sorts and cuts the log into pages; this holds the page on screen.
+    const LOG_PAGE_SIZE = 100;
+    let logPage = { logs: [], offset: 0, total: 0, all: 0, counts: {}, users: [] };
+    let logOffset = 0;
+    let logError = '';
+    let _logRequest = 0;
+
     async function loadLogs() {
-        if (!isAuthenticated || _loading) return;
-        _loading = true;
+        if (!isAuthenticated) return;
+        // Only the latest request may render: a slower, older answer must not replace a newer filter.
+        const request = ++_logRequest;
+        const query = new URLSearchParams({
+            limit: LOG_PAGE_SIZE,
+            offset: logOffset,
+            category: logCategory,
+            user: document.getElementById('filterUser').value,
+            sort: document.getElementById('sortBy').value || 'time',
+        });
+        let page = null;
         try {
-            const res = await adminFetch('/admin/logs', { credentials: 'same-origin', cache: 'no-store' });
-            const data = await res.json();
-            allLogs = data.logs || [];
+            const res = await adminFetch('/admin/logs?' + query, { credentials: 'same-origin', cache: 'no-store' });
+            if (res.ok) page = await res.json();
+        } catch (_) { /* no connection, or not JSON: page stays null */ }
+        if (request !== _logRequest) return;
+        if (page) {
+            logPage = { logs: [], offset: 0, total: 0, all: 0, counts: {}, users: [], ...page };
+            logOffset = logPage.offset;
+            logError = '';
             populateUserFilter();
             updateCategoryChips();
-            filterLogs();
-            updateStats();
-            loadStats();
-        } catch (e) {
-            document.getElementById('logTableBody').innerHTML = '<tr><td colspan="5" class="no-data">Error loading logs</td></tr>';
-        } finally {
-            _loading = false;
+        } else {
+            logError = 'Could not load the logs. Press Refresh to try again.';
         }
+        renderLogs();
+    }
+
+    function refreshLogs() {
+        loadStats();
+        return loadLogs();
+    }
+
+    function showFirstLogPage() {
+        logOffset = 0;
+        return loadLogs();
+    }
+
+    async function turnLogPage(direction) {
+        logOffset = Math.max(0, logPage.offset + direction * LOG_PAGE_SIZE);
+        await loadLogs();
+        document.getElementById('logCategories').scrollIntoView({ block: 'start' });
     }
 
     // ====== STATS + LEADERBOARD ======
@@ -397,10 +444,6 @@
             _statsLoading = false;
             if (_statsAgain) { _statsAgain = false; loadStats(); }
         }
-    }
-
-    function updateStats() {
-        updateLeaderboard();
     }
 
     function updateLeaderboard() {
@@ -436,14 +479,23 @@
     async function loadUsers() {
         try {
             const res = await adminFetch('/admin/users', { credentials: 'same-origin', cache: 'no-store' });
+            if (!res.ok) throw new Error('users ' + res.status);
             const data = await res.json();
             allUsers = data.users || [];
             renderUsers(allUsers);
             updateLeaderboard();
         } catch (e) {
-            const tbody = document.getElementById('usersTableBody');
-            if (tbody) tbody.innerHTML = '<tr><td colspan="7" class="no-data">Error loading users</td></tr>';
+            showListMessage('usersTableBody', 'userCards', 7, 'Could not load the users. Reload the page to try again.');
         }
+    }
+
+    // Show one message instead of the rows, in the table and in the cards that replace it on phones.
+    function showListMessage(tbodyId, cardsId, columns, message) {
+        const text = escapeHtml(message);
+        const tbody = document.getElementById(tbodyId);
+        const cards = document.getElementById(cardsId);
+        if (tbody) tbody.innerHTML = `<tr><td colspan="${columns}" class="no-data">${text}</td></tr>`;
+        if (cards) cards.innerHTML = `<div class="no-data">${text}</div>`;
     }
 
     function timeAgo(isoString) {
@@ -467,8 +519,7 @@
         const cards = document.getElementById('userCards');
         if (!tbody) return;
         if (!users.length) {
-            tbody.innerHTML = '<tr><td colspan="7" class="no-data">No users found</td></tr>';
-            if (cards) cards.innerHTML = '';
+            showListMessage('usersTableBody', 'userCards', 7, 'No users found');
             return;
         }
 
@@ -539,12 +590,15 @@
         }
     }
 
-    // ====== LOG FILTER / SORT / RENDER ======
+    // ====== LOG FILTER / RENDER ======
+    // Rebuilds the choices but keeps the chosen user, also when that user has no entries any more.
     function populateUserFilter() {
         const sel = document.getElementById('filterUser');
-        const users = [...new Set(allLogs.map(l => l.user).filter(Boolean))].sort();
+        const chosen = sel.value;
+        const users = [...new Set([...logPage.users, chosen].filter(Boolean))].sort();
         sel.innerHTML = '<option value="">All</option>' +
             users.map(u => `<option value="${escapeHtml(u)}">${escapeHtml(u)}</option>`).join('');
+        sel.value = chosen;
     }
 
     // ====== LOG CATEGORIES ======
@@ -558,8 +612,7 @@
     };
 
     function updateCategoryChips() {
-        const counts = { '': allLogs.length };
-        allLogs.forEach(l => { counts[l.category] = (counts[l.category] || 0) + 1; });
+        const counts = { ...logPage.counts, '': logPage.all };
         document.querySelectorAll('#logCategories .chip').forEach(chip => {
             const cat = chip.dataset.cat;
             chip.querySelector('.chip-n').textContent = counts[cat] || 0;
@@ -578,84 +631,89 @@
             + (log.test ? ' <span class="badge badge-test">test</span>' : '');
     }
 
-    function filterLogs() {
-        const uf = document.getElementById('filterUser').value;
-        filteredLogs = allLogs.filter(l =>
-            (!logCategory || l.category === logCategory) && (!uf || l.user === uf)
-        );
-        sortLogs();
-    }
-
-    function sortLogs() {
-        const s = document.getElementById('sortBy').value;
-        filteredLogs.sort((a, b) => {
-            if (s === 'time')     return b.timestamp.localeCompare(a.timestamp);
-            if (s === 'time_asc') return a.timestamp.localeCompare(b.timestamp);
-            if (s === 'user')     return (a.user||'').localeCompare(b.user||'');
-            if (s === 'status')   return (a.label || a.status || '').localeCompare(b.label || b.status || '');
-            return 0;
-        });
-        renderLogs();
-    }
+    // Phones get cards and wider screens a table (see admin.css), so build only the one that is visible.
+    const compactView = window.matchMedia('(max-width: 768px)');
 
     function renderLogs() {
-        const tbody   = document.getElementById('logTableBody');
-        const cardEl  = document.getElementById('logCards');
+        const tbody  = document.getElementById('logTableBody');
+        const cardEl = document.getElementById('logCards');
+        const rows   = logPage.logs;
+        renderLogPager();
 
-        if (!filteredLogs.length) {
-            const none = logCategory ? 'No ' + logCategory + ' events logged' : 'No logs found';
-            tbody.innerHTML = '<tr><td colspan="5" class="no-data">' + none + '</td></tr>';
-            if (cardEl) cardEl.innerHTML = '';
+        if (logError || !rows.length) {
+            const user = document.getElementById('filterUser').value;
+            showListMessage('logTableBody', 'logCards', 5, logError ||
+                ('No ' + (logCategory ? logCategory + ' ' : '') + 'events logged' + (user ? ' for ' + user : '')));
             return;
         }
 
-        tbody.innerHTML = filteredLogs.map(log => {
-            const ts = fmtTs(log.timestamp);
-            const badge = logBadge(log);
-            return `<tr>
-                <td class="td-ts">${ts}</td>
-                <td class="td-ip">${escapeHtml(log.ip||'')}</td>
-                <td class="td-user">${escapeHtml(log.user||'Unknown')}</td>
-                <td>${badge}</td>
-                <td class="td-det">${escapeHtml(log.details||'—')}</td>
-            </tr>`;
-        }).join('');
-
-        if (cardEl) {
-            cardEl.innerHTML = filteredLogs.map(log => {
-                const ts = fmtTs(log.timestamp);
-                const badge = logBadge(log);
-                return `<div class="glass mobile-card">
+        if (compactView.matches) {
+            tbody.innerHTML = '';
+            cardEl.innerHTML = rows.map(log => `<div class="glass mobile-card">
                     <div class="mobile-card-hd">
                         <strong class="mc-name">${escapeHtml(log.user||'Unknown')}</strong>
-                        ${badge}
+                        ${logBadge(log)}
                     </div>
                     <div class="mobile-card-body">
-                        <div class="mrow"><span class="mlabel">Time</span><span class="mvalue mc-tinyts">${ts}</span></div>
+                        <div class="mrow"><span class="mlabel">Time</span><span class="mvalue mc-tinyts">${fmtTs(log.timestamp)}</span></div>
                         <div class="mrow"><span class="mlabel">IP</span><span class="mvalue mc-mono">${escapeHtml(log.ip||'')}</span></div>
                         <div class="mrow"><span class="mlabel">Details</span><span class="mvalue">${escapeHtml(log.details||'—')}</span></div>
                     </div>
-                </div>`;
-            }).join('');
+                </div>`).join('');
+        } else {
+            cardEl.innerHTML = '';
+            tbody.innerHTML = rows.map(log => `<tr>
+                <td class="td-ts">${fmtTs(log.timestamp)}</td>
+                <td class="td-ip">${escapeHtml(log.ip||'')}</td>
+                <td class="td-user">${escapeHtml(log.user||'Unknown')}</td>
+                <td>${logBadge(log)}</td>
+                <td class="td-det">${escapeHtml(log.details||'—')}</td>
+            </tr>`).join('');
         }
+    }
+
+    function renderLogPager() {
+        const { logs, offset, total } = logPage;
+        const shown = !logError && logs.length > 0;
+        document.getElementById('logRange').textContent = shown
+            ? `${offset + 1}–${offset + logs.length} of ${total}` : '';
+        document.getElementById('logPager').hidden = !shown || total <= LOG_PAGE_SIZE;
+        document.getElementById('logPrev').disabled = offset <= 0;
+        document.getElementById('logNext').disabled = offset + logs.length >= total;
     }
 
     function fmtTs(ts) {
         try { const d = new Date(ts); if (!isNaN(d)) return d.toLocaleString(); } catch(e) {}
-        return ts;
+        return escapeHtml(ts);
     }
 
     // ====== TABS ======
-    function switchTab(tab) {
-        document.getElementById('tabLogsBtn').classList.toggle('active', tab === 'logs');
-        document.getElementById('tabUsersBtn').classList.toggle('active', tab === 'users');
-        document.getElementById('tabActivityBtn').classList.toggle('active', tab === 'activity');
-        document.getElementById('logsTab').style.display      = tab === 'logs'     ? 'block' : 'none';
-        document.getElementById('usersTab').style.display     = tab === 'users'    ? 'block' : 'none';
-        document.getElementById('activityTab').style.display  = tab === 'activity' ? 'block' : 'none';
-        if (tab === 'logs') loadLogs();
-        else if (tab === 'users') loadUsers();
-        else if (tab === 'activity') loadStats();
+    const TABS = [
+        { name: 'logs',     btn: 'tabLogsBtn',     panel: 'logsTab',     load: () => refreshLogs() },
+        { name: 'users',    btn: 'tabUsersBtn',    panel: 'usersTab',    load: () => loadUsers() },
+        { name: 'activity', btn: 'tabActivityBtn', panel: 'activityTab', load: () => loadStats() },
+    ];
+
+    function switchTab(name) {
+        TABS.forEach(tab => {
+            const on = tab.name === name;
+            const btn = document.getElementById(tab.btn);
+            btn.classList.toggle('active', on);
+            btn.setAttribute('aria-selected', String(on));
+            btn.tabIndex = on ? 0 : -1;  // Tab goes to the open tab, the arrow keys to the others
+            document.getElementById(tab.panel).style.display = on ? 'block' : 'none';
+            if (on) tab.load();
+        });
+    }
+
+    function onTabKeydown(e) {
+        const at = TABS.findIndex(tab => tab.btn === e.target.id);
+        const to = { ArrowRight: at + 1, ArrowLeft: at - 1, Home: 0, End: TABS.length - 1 }[e.key];
+        if (at < 0 || to === undefined) return;
+        e.preventDefault();
+        const tab = TABS[(to + TABS.length) % TABS.length];
+        switchTab(tab.name);
+        document.getElementById(tab.btn).focus();
     }
 
     // ====== MODALS ======
@@ -700,7 +758,10 @@
                 else if (!e.shiftKey && document.activeElement === last) { e.preventDefault(); first.focus(); }
             }
         };
+        let closed = false, submitting = false;
         const close = () => {
+            if (closed) return;  // e.g. closed with Esc while saving, which then succeeds
+            closed = true;
             document.removeEventListener('keydown', onKeydown, true);
             try { document.body.removeChild(overlay); } catch(e) {}
             // Give focus back to what opened the dialog (if it is still on the page).
@@ -714,7 +775,9 @@
         card.querySelector('#modalCloseBtn').addEventListener('click', close);
         card.querySelector('#modalCancel').addEventListener('click', close);
         card.querySelector('#modalOk').addEventListener('click', async () => {
-            try { await onSubmit(card); close(); } catch(e) {}
+            if (submitting) return;  // a double click must not send the request twice
+            submitting = true;
+            try { await onSubmit(card); close(); } catch(e) {} finally { submitting = false; }
         });
         // Start on the first field; with no field (confirmations) start on the safe choice, Cancel.
         const firstField = card.querySelector('.modal-body input, .modal-body select, .modal-body textarea');
@@ -781,18 +844,18 @@
 
     function openAddUser() {
         const card = showModal('Add User', `
-            <label class="modal-field-label">Username</label>
+            <label class="modal-field-label" for="um_username">Username</label>
             <input id="um_username" class="modal-input" placeholder="letters, numbers, _-.">
-            <label class="modal-field-label">PIN (4–8 digits)</label>
+            <label class="modal-field-label" for="um_pin">PIN (4–8 digits)</label>
             <div class="modal-pin-row">
                 <input id="um_pin" class="modal-input" type="password" inputmode="numeric" pattern="[0-9]*" placeholder="e.g. 1234">
-                <select id="um_pinlen" class="modal-input modal-pinlen" title="Length of the generated PIN">
+                <select id="um_pinlen" class="modal-input modal-pinlen" aria-label="Length of the generated PIN" title="Length of the generated PIN">
                     <option value="4">4</option><option value="5">5</option><option value="6" selected>6</option>
                     <option value="7">7</option><option value="8">8</option>
                 </select>
                 <button id="um_generate" type="button" class="btn btn-ghost btn-sm">🎲 Generate</button>
             </div>
-            <div id="um_pin_hint" class="modal-hint"></div>
+            <div id="um_pin_hint" class="modal-hint" role="status"></div>
         `, async card => {
             const generateBtn = card.querySelector('#um_generate');
             // Still saving: a second click on Confirm must not send the same user twice.
@@ -841,27 +904,35 @@
             <div class="modal-desc-sm">
                 Update PIN for <strong class="modal-hl">${escapeHtml(username)}</strong>
             </div>
-            <label class="modal-field-label">New PIN (optional)</label>
+            <label class="modal-field-label" for="um_newpin">New PIN (optional)</label>
             <div class="modal-pin-row">
                 <input id="um_newpin" class="modal-input" type="password" inputmode="numeric" pattern="[0-9]*" placeholder="leave blank to keep current">
-                <select id="um_pinlen" class="modal-input modal-pinlen" title="Length of the generated PIN">
+                <select id="um_pinlen" class="modal-input modal-pinlen" aria-label="Length of the generated PIN" title="Length of the generated PIN">
                     <option value="4">4</option><option value="5">5</option><option value="6" selected>6</option>
                     <option value="7">7</option><option value="8">8</option>
                 </select>
                 <button id="um_generate" type="button" class="btn btn-ghost btn-sm">🎲 Generate</button>
             </div>
-            <div id="um_pin_hint" class="modal-hint"></div>
+            <div id="um_pin_hint" class="modal-hint" role="status"></div>
         `, async card => {
             const pin = card.querySelector('#um_newpin').value.trim();
-            if (pin && !/^\d{4,8}$/.test(pin)) { showToast('PIN must be 4-8 digits', 'error'); throw new Error(); }
+            if (pin && !/^\d{4,8}$/.test(pin)) { modalError(card, 'PIN must be 4-8 digits'); throw new Error(); }
             // No new PIN while the one being saved is in flight.
             const generateBtn = card.querySelector('#um_generate');
             generateBtn.disabled = true;
-            try { await editUser(username, pin || undefined); } finally { generateBtn.disabled = false; }
+            modalError(card, '');
+            let error;
+            try { error = await editUser(username, pin || undefined); } finally { generateBtn.disabled = false; }
+            if (error) {
+                // Closed while saving: the dialog can't show the error any more.
+                if (card.isConnected) modalError(card, error); else showToast(error, 'error');
+                throw new Error(); // keeps the dialog open with what was typed
+            }
         });
         card.querySelector('#um_generate').addEventListener('click', () => fillGeneratedPin(card, '#um_newpin'));
     }
 
+    // Returns the error message to show, or '' when the user was updated.
     async function editUser(username, pin) {
         try {
             const body = {};
@@ -875,11 +946,12 @@
             });
             if (!res.ok) {
                 const err = await res.json().catch(() => ({}));
-                showToast('Update failed: ' + (err.error || res.status), 'error'); return;
+                return 'Update failed: ' + (err.error || res.status);
             }
-            showToast('User updated', 'success');
-            await loadUsers();
-        } catch(e) { showToast('Update failed', 'error'); }
+        } catch(e) { return 'Update failed'; }
+        showToast('User updated', 'success');
+        await loadUsers();
+        return '';
     }
 
     async function toggleActive(username, active) {
@@ -982,7 +1054,9 @@
                 if (typeof restore === 'function') restore(); return;
             }
             showToast('All logs cleared', 'success');
-            await loadLogs();
+            document.getElementById('filterUser').value = '';
+            logOffset = 0;
+            await refreshLogs();
             if (typeof restore === 'function') restore();
         } catch(e) { showToast('Clear logs failed', 'error'); }
     }

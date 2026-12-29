@@ -30,7 +30,10 @@ const document = {
   addEventListener() {},
 };
 let reloads = 0;
-const window = { location: { reload: () => { reloads += 1; } } };
+const window = {
+  location: { reload: () => { reloads += 1; } },
+  matchMedia: () => ({ matches: false, addEventListener() {} }),
+};
 const store = { ...scenario.storage };
 const sessionStorage = {
   getItem: (k) => (k in store ? store[k] : null),
@@ -38,6 +41,7 @@ const sessionStorage = {
   removeItem: (k) => { delete store[k]; },
 };
 const fetch = async (url) => {
+  if (scenario.offline) throw new Error('offline');
   if (url === '/admin/check-auth') {
     return { ok: true, status: 200, json: async () => ({ authenticated: scenario.authenticated }) };
   }
@@ -46,10 +50,15 @@ const fetch = async (url) => {
 };
 const page = new Function(
   'document', 'window', 'sessionStorage', 'fetch', 'AdminStats', 'setTimeout',
-  src + '; return { checkAuthentication, loadLogs, loadUsers, addUser, setAuth: () => { isAuthenticated = true; } };'
+  src + '; return { checkAuthentication, loadLogs, loadUsers, addUser, logout,'
+    + ' setAuth: () => { isAuthenticated = true; } };'
 )(document, window, sessionStorage, fetch, { render() {}, CATEGORY_ICON: {} }, () => {});
 if (scenario.run === 'check') {
   page.checkAuthentication();
+} else if (scenario.run === 'logout') {
+  els.dashboard = makeEl();
+  page.setAuth();
+  page.logout();
 } else {
   page.setAuth();
   page.loadLogs();
@@ -62,6 +71,8 @@ setImmediate(() => {
   console.log(JSON.stringify({
     reloads, store,
     logs: el('logTableBody').innerHTML, users: el('usersTableBody').innerHTML,
+    logCards: el('logCards').innerHTML, userCards: el('userCards').innerHTML,
+    dashboardHidden: el('dashboard').style.display === 'none',
     toast: toast ? toast.textContent : '',
     loginError: el('loginError').textContent, loginErrorShown: el('loginError').style.display === 'block',
   }));
@@ -105,6 +116,29 @@ def test_a_server_error_does_not_log_the_admin_out():
 
 
 @needs_node
+@pytest.mark.parametrize("failure", [{"status": 500}, {"offline": True}])
+def test_a_failed_load_is_not_shown_as_an_empty_list(failure):
+    out = _run(**failure)
+    for shown in (out["logs"], out["logCards"]):
+        assert "Could not load the logs" in shown
+    for shown in (out["users"], out["userCards"]):
+        assert "Could not load the users" in shown
+
+
+@needs_node
+@pytest.mark.parametrize("failure", [{"status": 500}, {"offline": True}])
+def test_a_failed_logout_keeps_the_dashboard_and_says_so(failure):
+    out = _run(run="logout", **failure)
+    assert not out["dashboardHidden"] and "logged in" in out["toast"]
+
+
+@needs_node
+def test_logout_shows_the_login_form_or_reloads_a_dead_session():
+    assert _run(run="logout")["dashboardHidden"]
+    assert _run(run="logout", status=403)["reloads"] == 1
+
+
+@needs_node
 def test_the_login_page_says_the_session_expired_once():
     out = _run(run="check", dashboard=False, storage={"adminSessionExpired": "1"})
     assert out["loginErrorShown"] and "session has expired" in out["loginError"]
@@ -125,6 +159,6 @@ def test_a_reload_that_finds_a_valid_session_asks_to_try_again():
 
 
 def test_every_admin_call_handles_an_expired_session():
-    """Only login, the session check and logout may call fetch() directly."""
+    """Only login and the session check may call fetch() directly."""
     direct = set(re.findall(r"\bfetch\('(/admin/[^'?]*)", JS))
-    assert direct == {"/admin/auth", "/admin/check-auth", "/admin/logout"}
+    assert direct == {"/admin/auth", "/admin/check-auth"}

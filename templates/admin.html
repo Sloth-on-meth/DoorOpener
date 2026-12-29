@@ -14,7 +14,7 @@
     <!-- ====== LOGIN ====== -->
     <div id="loginForm" class="glass">
         <h1>🔐 Admin Login</h1>
-        <input type="password" id="adminPassword" class="login-input" placeholder="Admin password">
+        <input type="password" id="adminPassword" class="login-input" placeholder="Admin password" aria-label="Admin password" autocomplete="current-password">
         <label class="remember-label">
             <input type="checkbox" id="rememberMe"> Remember me for 30 days
         </label>
@@ -23,7 +23,7 @@
         <div class="sso-divider">— or —</div>
         <a href="/login" class="btn btn-ghost btn-full">Login with SSO</a>
         {% endif %}
-        <div id="loginError"></div>
+        <div id="loginError" role="alert"></div>
     </div>
 
     {% if is_authenticated %}
@@ -46,11 +46,11 @@
             <div class="glass panel notice-panel dash-col-notice">
                 <div class="section-title">📢 Public Notice</div>
                 <div id="noticePreview" class="notice-preview"></div>
-                <textarea id="noticeText" placeholder="Leave blank to show no notice. Example: DoorOpener is currently unavailable — a replacement part is on the way."></textarea>
+                <textarea id="noticeText" aria-label="Public notice" placeholder="Leave blank to show no notice. Example: DoorOpener is currently unavailable — a replacement part is on the way."></textarea>
                 <div class="notice-actions">
                     <button id="btnSaveNotice" class="btn btn-primary btn-sm">Save Notice</button>
                     <button id="btnClearNotice" class="btn btn-danger btn-sm">Clear</button>
-                    <span id="noticeStatus" class="notice-status">Saved.</span>
+                    <span id="noticeStatus" class="notice-status" role="status"></span>
                 </div>
             </div>
 
@@ -62,27 +62,27 @@
                     </div>
                     <div class="bg-controls">
                         <div class="bg-actions">
-                            <label class="bg-file-label" for="bgFileInput">📁 Choose image…</label>
                             <input class="bg-file-input" type="file" id="bgFileInput" accept="image/jpeg,image/png,image/gif,image/webp">
+                            <label class="bg-file-label" for="bgFileInput">📁 Choose image…</label>
                             <button id="btnUploadBg" class="btn btn-primary btn-sm" disabled>Upload</button>
                             <button id="btnResetBg" class="btn btn-danger btn-sm">Reset to default</button>
                         </div>
-                        <span id="bgStatus" class="bg-status"></span>
+                        <span id="bgStatus" class="bg-status" role="status"></span>
                     </div>
                 </div>
             </div>
 
             <div class="glass panel dash-col-bg">
-                <div class="section-title">🧪 Test Mode</div>
+                <div class="section-title" id="testModeTitle">🧪 Test Mode</div>
                 <p class="test-mode-desc">When enabled the door will <strong>not</strong> open — PIN and OIDC attempts succeed silently.</p>
                 <div class="test-mode-row">
                     <label class="toggle-wrap">
-                        <input type="checkbox" id="testModeToggle">
+                        <input type="checkbox" id="testModeToggle" role="switch" aria-labelledby="testModeTitle">
                         <span class="toggle-slider"></span>
                     </label>
                     <span id="testModeLabel" class="test-mode-label">Off</span>
                 </div>
-                <span id="testModeStatus" class="notice-status"></span>
+                <span id="testModeStatus" class="notice-status" role="status"></span>
             </div>
         </div>
 
@@ -120,14 +120,14 @@
         </div>
 
         <!-- Tabs -->
-        <div class="tabs">
-            <button id="tabLogsBtn" class="tab-btn active">📋 Logs</button>
-            <button id="tabUsersBtn" class="tab-btn">👥 Users</button>
-            <button id="tabActivityBtn" class="tab-btn">📊 Statistics</button>
+        <div class="tabs" id="dashTabs" role="tablist" aria-label="Dashboard sections">
+            <button type="button" id="tabLogsBtn" class="tab-btn active" role="tab" aria-selected="true" aria-controls="logsTab">📋 Logs</button>
+            <button type="button" id="tabUsersBtn" class="tab-btn" role="tab" aria-selected="false" aria-controls="usersTab" tabindex="-1">👥 Users</button>
+            <button type="button" id="tabActivityBtn" class="tab-btn" role="tab" aria-selected="false" aria-controls="activityTab" tabindex="-1">📊 Statistics</button>
         </div>
 
         <!-- Logs Tab -->
-        <div id="logsTab">
+        <div id="logsTab" role="tabpanel" aria-labelledby="tabLogsBtn">
             <div class="glass panel">
                 <div class="chips" id="logCategories" role="group" aria-label="Log category">
                     <button type="button" class="chip" data-cat="" aria-pressed="false">All <span class="chip-n">0</span></button>
@@ -139,7 +139,7 @@
                 <div id="logCategoryHint" class="chip-hint"></div>
                 <div class="controls">
                     <div class="ctrl-group">
-                        <span class="ctrl-label">Sort</span>
+                        <label class="ctrl-label" for="sortBy">Sort</label>
                         <select id="sortBy">
                             <option value="time">Newest first</option>
                             <option value="time_asc">Oldest first</option>
@@ -148,7 +148,7 @@
                         </select>
                     </div>
                     <div class="ctrl-group">
-                        <span class="ctrl-label">User</span>
+                        <label class="ctrl-label" for="filterUser">User</label>
                         <select id="filterUser">
                             <option value="">All</option>
                         </select>
@@ -175,11 +175,18 @@
                     </table>
                 </div>
                 <div id="logCards" class="log-cards"></div>
+                <div class="log-foot">
+                    <span id="logRange" class="log-range" role="status"></span>
+                    <div id="logPager" class="log-pager" role="group" aria-label="Log pages" hidden>
+                        <button type="button" id="logPrev" class="btn btn-ghost btn-sm">‹ Previous</button>
+                        <button type="button" id="logNext" class="btn btn-ghost btn-sm">Next ›</button>
+                    </div>
+                </div>
             </div>
         </div>
 
         <!-- Users Tab -->
-        <div id="usersTab">
+        <div id="usersTab" role="tabpanel" aria-labelledby="tabUsersBtn">
             <div class="glass panel">
                 <div class="section-hd">
                     <h2>👥 User Management</h2>
@@ -212,7 +219,7 @@
         </div>
 
         <!-- Statistics Tab -->
-        <div id="activityTab">
+        <div id="activityTab" role="tabpanel" aria-labelledby="tabActivityBtn">
             <div id="statsNote" class="stats-note"></div>
 
             <div class="stats-cols">
@@ -266,7 +273,7 @@
     {% endif %}
 </div><!-- /container -->
 
-<div id="toast-container"></div>
+<div id="toast-container" role="status" aria-live="polite"></div>
 
 <script nonce="{{ csp_nonce }}">window.DOOR_CONFIG = { appVersion: {{ app_version|tojson }} };</script>
 <script src="/static/admin-stats.js"></script>

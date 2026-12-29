@@ -1,3 +1,20 @@
+## Unreleased
+
+### 🐛 Bug Fixes
+- **Refusal messages fit on phones and stay long enough to read.** "Invalid PIN. Session blocked for 5 minutes" ran off the screen and disappeared before it finished typing. It is also visible now when the page is scrolled down.
+- **The Edit User dialog stays open when saving fails**, with the error and what you typed. Double-clicking Confirm sends one request, in every admin dialog.
+- **A failed admin logout says so** and keeps the dashboard open. It used to show the login form while you were still logged in.
+- **Logs or users that can't be loaded show an error**, not an empty list.
+- **The notice and test mode banners are readable in light mode.**
+- **The corner buttons no longer cover keypad keys on small screens.** They now sit below the keypad there.
+- **The report dialog keeps the keyboard to itself.** Digits and Tab reached the keypad behind it and could submit a PIN.
+- **Refreshing the logs keeps the user filter.**
+
+### ⚡ Improvements
+- **The admin log comes in pages of 100**, filtered and sorted on the server, and older entries are no longer cut off at 5000.
+- **Better screen reader and keyboard support in the admin page:** labels, real tabs with arrow keys, announced messages, and a reachable background image picker.
+- `favicon.ico` went from 214 KB to 4 KB, and unused styles are gone.
+
 ## v[1.16.0] - 2026-12-29
 
 ### ⚠️ Upgrade notes

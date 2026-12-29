@@ -160,7 +160,7 @@ def test_templates_have_no_inline_style_attributes():
 
 def test_log_view_filters_by_category_and_labels_events():
     js = _read("static", "admin.js")
-    assert "l.category === logCategory" in js
+    assert "category: logCategory" in js  # the server filters
     assert "filterStatus" not in js and "filterStatus" not in _read("templates", "admin.html")
     html = _read("templates", "admin.html")
     for cat in ("", "door", "security", "admin", "system"):
