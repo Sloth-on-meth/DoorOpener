@@ -46,6 +46,10 @@
                           + 'are enabled for this site and that your reverse proxy forwards X-Forwarded-Proto.';
                     errorDiv.style.display = 'block';
                 }
+            } else if (res.status === 429) {
+                // Locked out: the server did not check the password, so don't call it wrong.
+                errorDiv.textContent = data.message || 'Too many failed attempts. Please try later.';
+                errorDiv.style.display = 'block';
             } else {
                 errorDiv.textContent = 'Invalid admin password';
                 errorDiv.style.display = 'block';

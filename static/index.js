@@ -35,18 +35,17 @@
             return length >= 8 ? AUTO_SUBMIT_FULL_MS : AUTO_SUBMIT_MS;
         }
 
+        // Locked while a request is in flight and while a lockout countdown runs. The physical keyboard
+        // goes through the same check, since disabling the buttons doesn't stop it.
+        function isKeypadLocked() {
+            return isSubmitting || blockCountdownTimer !== null;
+        }
+
         function addDigit(digit) {
-            if (isSubmitting) return;
+            if (isKeypadLocked()) return;
             if (currentPin.length < 8) {
                 currentPin += digit;
                 updatePinDisplay();
-
-                // Easter egg
-                if (DOOR_CONFIG.easterEgg && currentPin === '6767') {
-                    if (autoSubmitTimer) { clearTimeout(autoSubmitTimer); autoSubmitTimer = null; }
-                    triggerEasterEgg();
-                    return;
-                }
 
                 // Haptic feedback
                 if (window.navigator.vibrate) {
@@ -60,7 +59,12 @@
                 }
                 if (currentPin.length >= 4) {
                     autoSubmitTimer = setTimeout(() => {
-                        if (!isSubmitting && currentPin.length >= 4) {
+                        if (isKeypadLocked() || currentPin.length < 4) return;
+                        // Easter egg: only once typing has paused, so longer PINs starting with 6767
+                        // can still be entered. Submitting by hand sends 6767 as a normal PIN.
+                        if (DOOR_CONFIG.easterEgg && currentPin === '6767') {
+                            triggerEasterEgg();
+                        } else {
                             openDoor();
                         }
                     }, autoSubmitDelay(currentPin.length));
@@ -204,6 +208,7 @@
         }
 
         function openDoor() {
+            if (isKeypadLocked()) return; // Prevent concurrent submissions and attempts during a lockout
             const pin = currentPin;
 
             // If OIDC is authenticated and PIN is not required, allow pinless open
@@ -216,7 +221,6 @@
                 }
             }
 
-            if (isSubmitting) return; // Prevent concurrent submissions
             isSubmitting = true;
             setKeypadDisabled(true);
             if (autoSubmitTimer) { clearTimeout(autoSubmitTimer); autoSubmitTimer = null; }
@@ -293,14 +297,14 @@
                         // problem keep it so the retry is one tap.
                         if (!keepPin) currentPin = '';
                         updatePinDisplay();
-                        setKeypadDisabled(false);
                         isSubmitting = false;
+                        setKeypadDisabled(isKeypadLocked());
                     }, 1200);
                 });
         }
 
         function openDoorWithSSO() {
-            if (isSubmitting) return;
+            if (isKeypadLocked()) return;
             isSubmitting = true;
             setKeypadDisabled(true);
             if (autoSubmitTimer) { clearTimeout(autoSubmitTimer); autoSubmitTimer = null; }
@@ -348,8 +352,8 @@
                         const submitBtn = document.getElementById('submitBtn');
                         submitBtn.style.background = 'linear-gradient(135deg, #4CAF50, #45a049)';
                         submitBtn.textContent = '✓';
-                        setKeypadDisabled(false);
                         isSubmitting = false;
+                        setKeypadDisabled(isKeypadLocked());
                     }, 1200);
                 });
         }
@@ -497,7 +501,7 @@
                         blockCountdownTimer = null;
                         el.classList.remove('show');
                         setTimeout(() => el.remove(), 500);
-                        setKeypadDisabled(false);
+                        setKeypadDisabled(isKeypadLocked());
                     }
                 };
                 if (blockCountdownTimer) clearInterval(blockCountdownTimer);
@@ -808,7 +812,7 @@
             const clearBtn = document.getElementById('clearBtn');
             if (clearBtn) clearBtn.addEventListener('click', clearPin);
             const submitBtn2 = document.getElementById('submitBtn');
-            if (submitBtn2) submitBtn2.addEventListener('click', () => { if (!isSubmitting) openDoor(); });
+            if (submitBtn2) submitBtn2.addEventListener('click', () => openDoor());
             const ssoOpenBtn = document.getElementById('ssoOpenBtn');
             if (ssoOpenBtn) ssoOpenBtn.addEventListener('click', openDoorWithSSO);
             const ssoLogoutBtn = document.getElementById('ssoLogoutBtn');
@@ -839,7 +843,7 @@
                     // interaction resets this and mouse users still get Enter = open the door.
                     const el = document.activeElement;
                     if (focusedByKeyboard && el && (el.tagName === 'BUTTON' || el.tagName === 'A')) return;
-                    if (!isSubmitting) openDoor();
+                    openDoor();
                     event.preventDefault();
                 }
             });
