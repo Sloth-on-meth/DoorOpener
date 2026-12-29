@@ -12,6 +12,7 @@ def app_module(monkeypatch):
     monkeypatch.setitem(app_module.app.config, "TESTING", True)
     monkeypatch.setitem(app_module.user_pins, "tenant", "4821")
     monkeypatch.setattr(app_module, "_rate_limit_last_seen", {})
+    monkeypatch.setattr(app_module, "_session_last_seen", {})
     return app_module
 
 
@@ -65,11 +66,22 @@ def test_failed_admin_logins_count_toward_the_brute_force_alert(app_module, monk
 
 def test_idle_admin_counters_are_evicted(app_module, monkeypatch):
     _admin(app_module)
-    keys = [k for k in app_module._rate_limit_last_seen if k.startswith("admin:")]
-    assert len(keys) == 2
-    for key in keys:
-        app_module._rate_limit_last_seen[key] = time.monotonic() - 2 * 24 * 3600
+    seen = (app_module._rate_limit_last_seen, app_module._session_last_seen)
+    for state in seen:
+        keys = [k for k in state if k.startswith("admin:")]
+        assert len(keys) == 1
+        state[keys[0]] = time.monotonic() - 2 * 24 * 3600
     monkeypatch.setattr(app_module, "_last_cleanup_mono", float("-inf"))
     app_module._cleanup_rate_limit_state()
-    for state in (app_module.ip_failed_attempts, app_module.session_failed_attempts, app_module._rate_limit_last_seen):
+    for state in (app_module.ip_failed_attempts, app_module.session_failed_attempts, *seen):
         assert not any(k.startswith("admin:") for k in state)
+
+
+def test_one_typo_after_an_admin_lockout_does_not_start_another(app_module):
+    client = app_module.app.test_client()
+    while _admin(app_module, client=client) != 429:
+        pass
+    app_module.ip_blocked_until.clear()  # the lockout ends
+    app_module.session_blocked_until.clear()
+    assert _admin(app_module, client=client) == 403
+    assert _admin(app_module, "testpass", client) == 200

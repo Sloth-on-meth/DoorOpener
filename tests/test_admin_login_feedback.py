@@ -91,7 +91,7 @@ const window = {
 const calls = [];
 const fetch = async (url) => {
   calls.push(url);
-  if (url === '/admin/auth') return { json: async () => scenario.auth };
+  if (url === '/admin/auth') return { status: scenario.auth_status, json: async () => scenario.auth };
   if (scenario.check === 'throw') throw new Error('network');
   return { json: async () => ({ authenticated: scenario.check }) };
 };
@@ -114,9 +114,10 @@ def _login_source():
     raise AssertionError("login() not terminated")
 
 
-def run_login(*, auth=None, check=True, protocol="http:", hostname="192.168.1.10"):
+def run_login(*, auth=None, auth_status=200, check=True, protocol="http:", hostname="192.168.1.10"):
     scenario = {
         "auth": auth or {"status": "success"},
+        "auth_status": auth_status,
         "check": check,
         "protocol": protocol,
         "hostname": hostname,
@@ -162,8 +163,22 @@ def test_other_origins_get_the_generic_cookie_hint(protocol, hostname):
 
 @needs_node
 def test_wrong_password_is_unchanged_and_makes_no_session_check():
-    out = run_login(auth={"status": "error"})
+    out = run_login(auth={"status": "error"}, auth_status=403)
     assert out["reloads"] == 0 and out["error"] == "Invalid admin password"
+    assert out["calls"] == ["/admin/auth"]
+
+
+@needs_node
+def test_locked_out_admin_sees_the_lockout_message_not_invalid_password(app_module):
+    client = app_module.app.test_client()
+    for _ in range(app_module.SESSION_MAX_ATTEMPTS):
+        assert client.post("/admin/auth", json={"password": "wrong"}).status_code == 403
+    blocked = client.post("/admin/auth", json={"password": "testpass"})
+    assert blocked.status_code == 429
+
+    out = run_login(auth=blocked.get_json(), auth_status=blocked.status_code)
+    assert out["reloads"] == 0 and out["shown"] == "block"
+    assert out["error"] == "Too many failed attempts. Please try later."
     assert out["calls"] == ["/admin/auth"]
 
 
